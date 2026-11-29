@@ -36,7 +36,7 @@ def test_result_table_headers_and_add_button():
     for h in ("SO number", "Item", "Qty", "Starts from", "Finishes", "Delivery"):
         assert f"<th>{h}</th>" in body
     assert 'id="no-later-add"' in body and "Add these orders" in body
-    assert '"Now"' in body or "Now" in body
+    assert '? isoToDdmmyyyy(l.start_from) : "Now"' in body
     assert "Cannot finish 4 days before this date; earliest finish " in body
     assert "isoToDdmmyyyy" in body and "escapeHtml" in body
 
@@ -75,8 +75,7 @@ def test_prepone_refuses_a_date_after_the_quoted_one_without_confirming():
 def test_a_new_quote_or_prepone_closes_the_later_panel():
     for n in ("quoteNewOrders", "showPreponePanel"):
         body = _fn(n)
-        assert '$("no-later")' in body
-        assert 'laterPanel.classList.add("hidden")' in body
+        assert "closeLaterPanel();" in body
 
 
 def test_explainer_sentence_on_the_tab():
@@ -88,3 +87,26 @@ def test_orders_table_renders_every_server_column_so_starts_from_shows():
     body = _fn("orderTableHtml")
     assert "table.columns.forEach" in body
     assert "Starts from" not in body.split("const hidden")[1].split(";")[0]
+
+
+def test_add_sends_exactly_the_previewed_dates():
+    post = _fn("postLater")
+    assert "const dates = add ? laterPreviewed : collectLaterDates();" in post
+    prev = _fn("previewLater")
+    assert "laterPreviewed = collectLaterDates();" in prev
+    assert prev.index("laterPreviewed = null;") < prev.index("postLater(false)")
+
+
+def test_editing_a_date_or_re_previewing_clears_the_old_result():
+    show = _fn("showLaterPanel")
+    assert "inp.onchange = inp.oninput" in show
+    assert 'laterPreviewed = null;' in show and '$("no-later-result")' in show and 'r.innerHTML = ""' in show
+    prev = _fn("previewLater")
+    assert 'old.innerHTML = ""' in prev and prev.index('old.innerHTML = ""') < prev.index("postLater(false)")
+
+
+def test_every_path_that_ends_the_quote_closes_the_later_panel():
+    for n in ("discardQuote", "addNewOrders", "acceptPrepone", "addLater", "quoteNewOrders", "showPreponePanel"):
+        assert "closeLaterPanel();" in _fn(n), n
+    body = _fn("closeLaterPanel")
+    assert "laterPreviewed = null;" in body and 'p.classList.add("hidden")' in body

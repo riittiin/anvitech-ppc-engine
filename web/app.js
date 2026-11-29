@@ -43,6 +43,7 @@ let noLines = [];      // local editable rows: [{so_no, item_code, qty, error}]
 let noSoPrefix = "";   // this financial year's SO prefix ("26-27SO"); a new line starts with it
 let noItems = [];      // [{item_code, item_name}] — every item with a routing, for the dropdown
 let noQuote = null;    // the last /new-orders/quote response (for "I need one earlier")
+let laterPreviewed = null; // the dates the director actually previewed; Add sends exactly these
 let quoteStamp = null; // the quote's plan fingerprint — required by /new-orders/add
 
 // ---- View router ----
@@ -946,8 +947,7 @@ async function quoteNewOrders() {
   if (result) result.innerHTML = "";
   const prepone = $("no-prepone");
   if (prepone) { prepone.classList.add("hidden"); prepone.innerHTML = ""; }
-  const laterPanel = $("no-later");
-  if (laterPanel) { laterPanel.classList.add("hidden"); laterPanel.innerHTML = ""; }
+  closeLaterPanel();
   try {
     const res = await fetch("/new-orders/quote", { method: "POST" });
     const body = await res.json().catch(() => null);
@@ -1018,6 +1018,7 @@ async function discardQuote() {
   if (!newOrdersAllowed()) return;
   const el = $("no-result");
   quoteStamp = null; noQuote = null;
+  closeLaterPanel();
   try {
     const res = await fetch("/new-orders/drafts", {
       method: "PUT", headers: { "Content-Type": "application/json" },
@@ -1065,6 +1066,7 @@ async function addNewOrders() {
     const body = await res.json();
     $("no-result").innerHTML = `<p class="ok">${body.added} order(s) added to the plan.</p>`;
     noQuote = null; quoteStamp = null;
+    closeLaterPanel();
     await loadNewOrders();
     await runPlan(false);
   } catch (e) {
@@ -1075,6 +1077,12 @@ async function addNewOrders() {
 // "Customer wants it later": the opposite of the earlier button. A date box per
 // line (pre-filled with the quoted completion), a preview that shows when each
 // line would start and finish, and an Add that uses the same quote stamp.
+function closeLaterPanel() {
+  laterPreviewed = null;
+  const p = $("no-later");
+  if (p) { p.classList.add("hidden"); p.innerHTML = ""; }
+}
+
 function showLaterPanel() {
   if (!newOrdersAllowed() || !noQuote) return;
   const el = $("no-later");
@@ -1100,6 +1108,14 @@ function showLaterPanel() {
     + '</div>'
     + '<div id="no-later-progress" class="status"></div>'
     + '<div id="no-later-result"></div>';
+  laterPreviewed = null;
+  document.querySelectorAll(".no-later-date").forEach((inp) => {
+    inp.onchange = inp.oninput = () => {
+      laterPreviewed = null;
+      const r = $("no-later-result");
+      if (r) r.innerHTML = "";
+    };
+  });
   const prev = $("no-later-preview");
   if (prev) prev.onclick = previewLater;
   const cancel = $("no-later-cancel");
@@ -1124,7 +1140,12 @@ function collectLaterDates() {
 }
 
 async function postLater(add) {
-  const dates = collectLaterDates();
+  const dates = add ? laterPreviewed : collectLaterDates();
+  if (add && !dates) {
+    const pg0 = $("no-later-progress");
+    if (pg0) pg0.textContent = "Press Show the plan again before adding.";
+    return null;
+  }
   if (!dates) return null;
   const pg = $("no-later-progress");
   if (pg) pg.textContent = add ? "Adding…" : "Working out the plan…";
@@ -1155,9 +1176,15 @@ async function previewLater() {
   if (!newOrdersAllowed()) return;
   const btn = $("no-later-preview");
   if (btn) btn.disabled = true;
+  laterPreviewed = null;
+  const old = $("no-later-result");
+  if (old) old.innerHTML = "";
   try {
     const body = await postLater(false);
-    if (body) renderLaterResult(body);
+    if (body) {
+      laterPreviewed = collectLaterDates();
+      renderLaterResult(body);
+    }
   } finally {
     const b = $("no-later-preview");
     if (b) b.disabled = false;
@@ -1200,8 +1227,7 @@ async function addLater() {
   if (btn) btn.disabled = true;
   const body = await postLater(true);
   if (!body) { if (btn) btn.disabled = false; return; }
-  const panel = $("no-later");
-  if (panel) { panel.classList.add("hidden"); panel.innerHTML = ""; }
+  closeLaterPanel();
   const warn = body.warning ? ` <span class="warn">${escapeHtml(body.warning)}</span>` : "";
   $("no-result").innerHTML = `<p class="ok">${escapeHtml(String(body.added))} order(s) added to the plan.</p>${warn}`;
   noQuote = null; quoteStamp = null;
@@ -1216,8 +1242,7 @@ function showPreponePanel() {
   if (!newOrdersAllowed() || !noQuote) return;
   const el = $("no-prepone");
   if (!el) return;
-  const laterPanel = $("no-later");
-  if (laterPanel) { laterPanel.classList.add("hidden"); laterPanel.innerHTML = ""; }
+  closeLaterPanel();
   el.classList.remove("hidden");
   const rows = noQuote.lines.map((l) => {
     const key = l.so_no + "\x1f" + l.item_code;
@@ -1454,6 +1479,7 @@ async function acceptPrepone() {
     const result = $("no-result");
     if (result) result.innerHTML = `<p class="ok">${body.added} order(s) added, with this plan now in force.</p>`;
     noQuote = null; quoteStamp = null;
+    closeLaterPanel();
     await loadNewOrders();
     await runPlan(false);
   } catch (e) {
