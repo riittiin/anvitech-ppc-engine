@@ -44,8 +44,8 @@ quote alone. Stage 2 is pinned to ``config.flexible_machines`` as given.
 from __future__ import annotations
 
 import itertools
-from dataclasses import dataclass, field
-from datetime import date, datetime
+from dataclasses import dataclass, field, replace as _replace
+from datetime import date, datetime, timedelta as _timedelta
 
 from engine import new_engine, optimizer
 from engine.models import PlanRun, SOLine
@@ -69,6 +69,9 @@ class QuoteLine:
     item_name: str
     qty: float
     target_date: date | None = None
+    # "Customer wants it later": the line may not start before 00:00 of this
+    # day. Set only by ``quote_later`` (and by the add path that replays it).
+    start_from: date | None = None
 
 
 @dataclass(frozen=True)
@@ -85,6 +88,8 @@ class QuoteResult:
     # THIS order, or the plan it produces can silently stop matching the date
     # this quote just promised.
     order: list = field(default_factory=list)
+    # Stage 2's schedule for the winning arrangement (the new lines only).
+    entries: list = field(default_factory=list)
 
 
 def _rank_key(so_no: str, item_code: str) -> str:
@@ -98,7 +103,8 @@ def _as_so_line(line: QuoteLine, plan_start: date) -> SOLine:
     it), never a promise."""
     return SOLine(so_no=line.so_no, item_code=line.item_code,
                   item_name=line.item_name, qty=float(line.qty),
-                  delivery_date=line.target_date or plan_start)
+                  delivery_date=line.target_date or plan_start,
+                  start_from=line.start_from)
 
 
 def _rank_orderings(lines: list[QuoteLine]) -> list[dict | None]:
@@ -330,4 +336,109 @@ def quote(existing_entries, existing_expected, new_lines,
     order = order_routable + [(l.so_no, l.item_code) for l in unroutable]
     return QuoteResult(lines=ordered, moved=moved, violations=violations,
                        verified=not moved and not violations,
-                       existing_count=len(existing_expected), order=order)
+                       existing_count=len(existing_expected), order=order,
+                       entries=list(best_entries or []))
+
+
+# --------------------------------------------------------------------------- #
+# "Customer wants it later" (2026-11-29 spec, section 6.3): back-scheduling.
+# --------------------------------------------------------------------------- #
+# A held order must finish at least this many CALENDAR days before the
+# delivery date the director typed (owner, 2026-11-29).
+LATER_MARGIN_DAYS = 4
+
+
+def quote_later(existing_entries, existing_expected, new_lines, wanted,
+                config, masters, *, reserved=None) -> QuoteResult:
+    """Back-schedule the lines the customer wants LATER than quoted.
+
+    ``wanted`` maps (so_no, item_code) to the later date the director typed; it
+    may cover only some of ``new_lines``. Each wanted line gets a start-from
+    date: the LATEST day from which it can start and still finish at least
+    ``LATER_MARGIN_DAYS`` before its typed date. Lines of one item share one
+    start-from date (searched jointly against the earliest typed date of the
+    item), so Rule 1 still clubs them and they pay one setup. Item groups are
+    searched earliest target first, each against the accept with the dates
+    already chosen for the groups before it.
+
+    Every candidate is evaluated by ``quote()`` itself, so it is stage 2 against
+    the occupancy of the plan in force and no existing order can move. The
+    returned ``verified`` / ``moved`` / ``violations`` / ``order`` come from ONE
+    final ``quote()`` run with every chosen start-from date.
+
+    A start-from date equal to the plan start is no hold at all, and a line
+    that cannot meet its target even when started now gets none either; both
+    keep the typed delivery date. Each row adds ``start_from``,
+    ``delivery_date`` (typed date for a wanted line, its own completion for an
+    unwanted one) and ``meets``."""
+    if config.plan_start_date is None:
+        raise ValueError("quote_later() requires a resolved config.plan_start_date")
+    margin = _timedelta(days=LATER_MARGIN_DAYS)
+    plan_start = config.plan_start_date
+
+    def key(l):
+        return (l.so_no, l.item_code)
+
+    # Wanted lines carry the typed date as their target (their delivery date).
+    lines = [(_replace(l, target_date=wanted[key(l)]) if key(l) in wanted else l)
+             for l in new_lines]
+    chosen = {key(l): None for l in lines}
+
+    def with_starts(starts):
+        return [_replace(l, start_from=starts[key(l)]) for l in lines]
+
+    groups = {}
+    for l in lines:
+        if key(l) in wanted:
+            groups.setdefault(l.item_code, []).append(key(l))
+    targets = {item: min(wanted[k] for k in ks) - margin for item, ks in groups.items()}
+
+    for item in sorted(groups, key=lambda i: (targets[i], i)):
+        keys, target = groups[item], targets[item]
+        cache = {}
+
+        def meets(day, keys=keys, target=target, cache=cache):
+            if day not in cache:
+                trial = dict(chosen)
+                for k in keys:
+                    trial[k] = day
+                res = quote(existing_entries, existing_expected, with_starts(trial),
+                            config, masters, reserved=reserved)
+                got = {(r["so_no"], r["item_code"]): r["completion"] for r in res.lines}
+                cache[day] = all(got.get(k) is not None and got[k] <= target
+                                 for k in keys)
+            return cache[day]
+
+        lo, hi = plan_start, target
+        if hi <= lo or not meets(lo):
+            continue
+        a, b = lo.toordinal(), hi.toordinal()      # meets(a) holds
+        while a < b:
+            mid = (a + b + 1) // 2
+            if meets(date.fromordinal(mid)):
+                a = mid
+            else:
+                b = mid - 1
+        s = date.fromordinal(a)
+        while s > lo and not meets(s):             # non-monotone: step back
+            s -= _timedelta(days=1)
+        if s == lo:
+            continue
+        for k in keys:
+            chosen[k] = s
+
+    final = quote(existing_entries, existing_expected, with_starts(chosen),
+                  config, masters, reserved=reserved)
+    rows = []
+    for r in final.lines:
+        k = (r["so_no"], r["item_code"])
+        row = dict(r, start_from=chosen.get(k))
+        if k in wanted:
+            row["delivery_date"] = wanted[k]
+            row["meets"] = (r["completion"] is not None
+                            and r["completion"] <= wanted[k] - margin)
+        else:
+            row["delivery_date"] = r["completion"]
+            row["meets"] = True
+        rows.append(row)
+    return _replace(final, lines=rows)
