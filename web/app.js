@@ -946,6 +946,8 @@ async function quoteNewOrders() {
   if (result) result.innerHTML = "";
   const prepone = $("no-prepone");
   if (prepone) { prepone.classList.add("hidden"); prepone.innerHTML = ""; }
+  const laterPanel = $("no-later");
+  if (laterPanel) { laterPanel.classList.add("hidden"); laterPanel.innerHTML = ""; }
   try {
     const res = await fetch("/new-orders/quote", { method: "POST" });
     const body = await res.json().catch(() => null);
@@ -993,6 +995,7 @@ function renderQuote(body) {
     + '<div class="cfg-row">'
     + '<button id="no-add-btn" class="primary" type="button">Add these orders</button>'
     + '<button id="no-earlier-btn" class="ghost-btn" type="button">I need one earlier</button>'
+    + '<button id="no-later-btn" class="ghost-btn" type="button">Customer wants it later</button>'
     + '<button id="no-discard-btn" class="ghost-btn" type="button">Discard</button>'
     + '</div>';
   quoteStamp = body.stamp;
@@ -1000,6 +1003,8 @@ function renderQuote(body) {
   if (addBtn) addBtn.onclick = addNewOrders;
   const earlierBtn = $("no-earlier-btn");
   if (earlierBtn) earlierBtn.onclick = showPreponePanel;
+  const laterBtn = $("no-later-btn");
+  if (laterBtn) laterBtn.onclick = showLaterPanel;
   const discardBtn = $("no-discard-btn");
   if (discardBtn) discardBtn.onclick = discardQuote;
 }
@@ -1067,6 +1072,143 @@ async function addNewOrders() {
   }
 }
 
+// "Customer wants it later": the opposite of the earlier button. A date box per
+// line (pre-filled with the quoted completion), a preview that shows when each
+// line would start and finish, and an Add that uses the same quote stamp.
+function showLaterPanel() {
+  if (!newOrdersAllowed() || !noQuote) return;
+  const el = $("no-later");
+  if (!el) return;
+  const earlier = $("no-prepone");
+  if (earlier) { earlier.classList.add("hidden"); earlier.innerHTML = ""; }
+  el.classList.remove("hidden");
+  const rows = noQuote.lines.filter((l) => l.completion).map((l) => {
+    const key = l.so_no + "\x1f" + l.item_code;
+    return `<tr><td>${escapeHtml(l.so_no)}</td>`
+      + `<td>${escapeHtml(l.item_code)} ${escapeHtml(l.item_name || "")}</td>`
+      + `<td>${escapeHtml(isoToDdmmyyyy(l.completion))}</td>`
+      + `<td><input type="date" class="no-input no-later-date" data-key="${escapeHtml(key)}" value="${escapeHtml(l.completion)}" /></td></tr>`;
+  }).join("");
+  el.innerHTML = '<h3>Customer wants it later</h3>'
+    + '<p class="explainer">Pick the delivery date the customer wants for each line. '
+    + 'The order is held and started as late as it can be, so it finishes 4 days before that date.</p>'
+    + '<div class="table-wrap"><table><thead><tr><th>SO number</th><th>Item</th><th>Quoted finish</th><th>Delivery date</th></tr></thead><tbody>'
+    + rows + '</tbody></table></div>'
+    + '<div class="cfg-row">'
+    + '<button id="no-later-preview" class="primary" type="button">Show the plan</button>'
+    + '<button id="no-later-cancel" class="ghost-btn" type="button">Cancel</button>'
+    + '</div>'
+    + '<div id="no-later-progress" class="status"></div>'
+    + '<div id="no-later-result"></div>';
+  const prev = $("no-later-preview");
+  if (prev) prev.onclick = previewLater;
+  const cancel = $("no-later-cancel");
+  if (cancel) cancel.onclick = () => { el.classList.add("hidden"); el.innerHTML = ""; };
+}
+
+// {"<so>\x1f<item>": "YYYY-MM-DD"} from the date boxes, or null (with a message
+// on the panel) when any box is blank. The server refuses a blank date too; this
+// only saves the round trip.
+function collectLaterDates() {
+  const dates = {};
+  let blank = false;
+  document.querySelectorAll(".no-later-date").forEach((inp) => {
+    if (inp.value) dates[inp.dataset.key] = inp.value; else blank = true;
+  });
+  if (blank || !Object.keys(dates).length) {
+    const pg = $("no-later-progress");
+    if (pg) pg.textContent = "Pick a date for every line.";
+    return null;
+  }
+  return dates;
+}
+
+async function postLater(add) {
+  const dates = collectLaterDates();
+  if (!dates) return null;
+  const pg = $("no-later-progress");
+  if (pg) pg.textContent = add ? "Adding…" : "Working out the plan…";
+  try {
+    const res = await fetch("/new-orders/later", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stamp: quoteStamp, dates: dates, add: add }),
+    });
+    const body = await res.json().catch(() => null);
+    if (res.status === 409) {
+      if (pg) pg.textContent = friendlyDetail(body, res,
+        "The plan has changed since this quote. Press Finish and Optimize again.");
+      return null;
+    }
+    if (!res.ok) {
+      if (pg) pg.textContent = friendlyDetail(body, res, "Could not work out this plan.");
+      return null;
+    }
+    if (pg) pg.textContent = "";
+    return body;
+  } catch (e) {
+    if (pg) pg.textContent = friendlyNetworkError();
+    return null;
+  }
+}
+
+async function previewLater() {
+  if (!newOrdersAllowed()) return;
+  const btn = $("no-later-preview");
+  if (btn) btn.disabled = true;
+  try {
+    const body = await postLater(false);
+    if (body) renderLaterResult(body);
+  } finally {
+    const b = $("no-later-preview");
+    if (b) b.disabled = false;
+  }
+}
+
+function renderLaterResult(body) {
+  const el = $("no-later-result");
+  if (!el) return;
+  const rows = (body.lines || []).map((l) => {
+    const start = l.start_from ? isoToDdmmyyyy(l.start_from) : "Now";
+    const bad = l.meets === false;
+    const note = bad
+      ? `<br><span class="warn">Cannot finish 4 days before this date; earliest finish ${escapeHtml(isoToDdmmyyyy(l.completion))}</span>`
+      : "";
+    return `<tr class="${bad ? "warn" : ""}"><td>${escapeHtml(l.so_no)}</td>`
+      + `<td>${escapeHtml(l.item_code)} ${escapeHtml(l.item_name || "")}</td>`
+      + `<td>${escapeHtml(String(l.qty))}</td>`
+      + `<td>${escapeHtml(start)}</td>`
+      + `<td><strong>${escapeHtml(isoToDdmmyyyy(l.completion))}</strong></td>`
+      + `<td>${escapeHtml(isoToDdmmyyyy(l.delivery_date))}${note}</td></tr>`;
+  }).join("");
+  el.innerHTML = '<div class="table-wrap"><table><thead><tr>'
+    + '<th>SO number</th><th>Item</th><th>Qty</th><th>Starts from</th><th>Finishes</th><th>Delivery</th>'
+    + '</tr></thead><tbody>' + rows + '</tbody></table></div>'
+    + `<p class="ok">All ${escapeHtml(String(body.existing_count))} existing orders keep the completion date they have today.</p>`
+    + '<div class="cfg-row">'
+    + '<button id="no-later-add" class="primary" type="button">Add these orders</button>'
+    + '<button id="no-later-cancel-result" class="ghost-btn" type="button">Cancel</button>'
+    + '</div>';
+  const addBtn = $("no-later-add");
+  if (addBtn) addBtn.onclick = addLater;
+  const cancel = $("no-later-cancel-result");
+  if (cancel) cancel.onclick = () => { el.innerHTML = ""; };
+}
+
+async function addLater() {
+  if (!newOrdersAllowed()) return;
+  const btn = $("no-later-add");
+  if (btn) btn.disabled = true;
+  const body = await postLater(true);
+  if (!body) { if (btn) btn.disabled = false; return; }
+  const panel = $("no-later");
+  if (panel) { panel.classList.add("hidden"); panel.innerHTML = ""; }
+  const warn = body.warning ? ` <span class="warn">${escapeHtml(body.warning)}</span>` : "";
+  $("no-result").innerHTML = `<p class="ok">${escapeHtml(String(body.added))} order(s) added to the plan.</p>${warn}`;
+  noQuote = null; quoteStamp = null;
+  await loadNewOrders();
+  await runPlan(false);
+}
+
 // A date box per line, pre-filled with its quoted completion (or the date
 // already typed on an earlier pass), and the confirmation warning this can
 // never skip.
@@ -1074,6 +1216,8 @@ function showPreponePanel() {
   if (!newOrdersAllowed() || !noQuote) return;
   const el = $("no-prepone");
   if (!el) return;
+  const laterPanel = $("no-later");
+  if (laterPanel) { laterPanel.classList.add("hidden"); laterPanel.innerHTML = ""; }
   el.classList.remove("hidden");
   const rows = noQuote.lines.map((l) => {
     const key = l.so_no + "\x1f" + l.item_code;
@@ -1100,6 +1244,19 @@ function showPreponePanel() {
 
 async function startPrepone() {
   if (!newOrdersAllowed()) return;
+  // A date AFTER the quoted one is the other button's job. Say so here, before
+  // the confirmation and before any search starts.
+  const quoted = {};
+  ((noQuote && noQuote.lines) || []).forEach((l) => {
+    if (l.completion) quoted[l.so_no + "\x1f" + l.item_code] = l.completion;
+  });
+  const tooLate = Array.from(document.querySelectorAll(".no-target-date")).some(
+    (inp) => inp.value && quoted[inp.dataset.key] && inp.value > quoted[inp.dataset.key]);
+  if (tooLate) {
+    const pg = $("no-prepone-progress");
+    if (pg) pg.textContent = 'Use "Customer wants it later" for a date after the quoted one.';
+    return;
+  }
   // This can never be a silent click: it drops the protection that keeps
   // every existing order in place, and takes 10 to 30 minutes.
   if (!window.confirm(
