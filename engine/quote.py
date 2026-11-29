@@ -393,6 +393,11 @@ def quote_later(existing_entries, existing_expected, new_lines, wanted,
     def with_starts(starts):
         return [_replace(l, start_from=starts[key(l)]) for l in lines]
 
+    # Grouping by item assumes Rule 1 clubs the wanted lines of one item. With
+    # typed dates further apart than the consolidation window they will NOT club:
+    # they still share one start-from date (from the earliest typed date), so the
+    # later line is held less than it could be. Safe (it can only finish earlier
+    # than needed), never wrong.
     groups = {}
     for l in lines:
         if key(l) in wanted:

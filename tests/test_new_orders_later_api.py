@@ -117,10 +117,16 @@ def test_a_date_earlier_than_the_quote_is_400(admin, quoted):
     assert _state() == before
 
 
-def test_the_quoted_date_itself_is_accepted(admin, quoted):
+def test_the_quoted_date_itself_is_not_wanted_later_so_nothing_is_400(admin, quoted):
+    """Spec 6.3: a line left at its quoted date is not held. With nothing wanted
+    later there is nothing for this button to do (final review finding 2)."""
     q, done = quoted
-    r = _later(admin, q["stamp"], {KEY: done.isoformat()})
-    assert r.status_code == 200, r.text
+    before = _state()
+    for add in (False, True):
+        r = _later(admin, q["stamp"], {KEY: done.isoformat()}, add=add)
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"] == "Pick a later date for at least one line."
+    assert _state() == before
 
 
 def test_bad_or_blank_date_is_400(admin, quoted):
@@ -265,3 +271,98 @@ def test_prepone_refuses_a_later_date(m, admin, quoted, monkeypatch):
                    json={"targets": {KEY: (done - timedelta(days=1)).isoformat()}})
     assert r.status_code == 200, r.text
     assert started == [1]
+
+
+# --- final review fixes (2026-11-29) ---
+
+def _two_lines(admin):
+    from tests.new_sample_workbook import ITEM_B
+    r = admin.put("/new-orders/drafts", json={"drafts": [
+        {"so_no": "NEW-1", "item_code": ITEM_A, "qty": 25},
+        {"so_no": "NEW-2", "item_code": ITEM_B, "qty": 10}]})
+    assert r.status_code == 200, r.text
+    q = admin.post("/new-orders/quote").json()
+    done = {(l["so_no"], l["item_code"]): date.fromisoformat(l["completion"])
+            for l in q["lines"]}
+    return q, done, ITEM_B
+
+
+def test_a_line_sent_at_its_quoted_date_is_treated_as_not_wanted(m, admin, monkeypatch):
+    """Its delivery becomes its own new finish (spec 6.3), never quote-as-wanted."""
+    q, done, item_b = _two_lines(admin)
+    from engine import quote as quote_mod
+    seen = []
+    real = quote_mod.quote_later
+
+    def spy(*a, **kw):
+        seen.append(dict(a[3]))
+        return real(*a, **kw)
+    monkeypatch.setattr(quote_mod, "quote_later", spy)
+    typed = done[("NEW-1", ITEM_A)] + timedelta(days=20)
+    r = _later(admin, q["stamp"], {
+        KEY: typed.isoformat(),
+        "NEW-2\x1f" + item_b: done[("NEW-2", item_b)].isoformat()})
+    assert r.status_code == 200, r.text
+    assert seen == [{("NEW-1", ITEM_A): typed}]
+    line2 = [l for l in r.json()["lines"] if l["so_no"] == "NEW-2"][0]
+    assert line2["start_from"] is None
+    assert line2["delivery_date"] == line2["completion"]
+
+
+def test_preview_then_add_computes_once(m, admin, quoted, monkeypatch):
+    q, done = quoted
+    from engine import quote as quote_mod
+    calls = []
+    real = quote_mod.quote_later
+
+    def spy(*a, **kw):
+        calls.append(1)
+        return real(*a, **kw)
+    monkeypatch.setattr(quote_mod, "quote_later", spy)
+    dates = {KEY: (done + timedelta(days=20)).isoformat()}
+    p = _later(admin, q["stamp"], dates)
+    assert p.status_code == 200, p.text
+    a = _later(admin, q["stamp"], dates, add=True)
+    assert a.status_code == 200, a.text
+    assert len(calls) == 1
+    assert a.json()["lines"] == p.json()["lines"]
+
+
+def test_an_add_with_different_dates_recomputes(m, admin, quoted, monkeypatch):
+    q, done = quoted
+    from engine import quote as quote_mod
+    calls = []
+    real = quote_mod.quote_later
+
+    def spy(*a, **kw):
+        calls.append(1)
+        return real(*a, **kw)
+    monkeypatch.setattr(quote_mod, "quote_later", spy)
+    assert _later(admin, q["stamp"],
+                  {KEY: (done + timedelta(days=20)).isoformat()}).status_code == 200
+    a = _later(admin, q["stamp"], {KEY: (done + timedelta(days=25)).isoformat()}, add=True)
+    assert a.status_code == 200, a.text
+    assert len(calls) == 2
+    assert a.json()["lines"][0]["delivery_date"] == (done + timedelta(days=25)).isoformat()
+
+
+def test_a_plan_that_moves_during_the_add_is_409_and_writes_nothing(m, admin, quoted,
+                                                                    monkeypatch):
+    """The stamp is re-checked immediately before anything is saved."""
+    q, done = quoted
+    before = _state()
+    from engine import quote as quote_mod
+    real = quote_mod.quote_later
+    real_fp = m._plan_fingerprint
+    moved = {"yes": False}
+
+    def spy(*a, **kw):
+        out = real(*a, **kw)
+        moved["yes"] = True            # someone planned while this computed
+        return out
+    monkeypatch.setattr(quote_mod, "quote_later", spy)
+    monkeypatch.setattr(m, "_plan_fingerprint",
+                        lambda c: "moved" if moved["yes"] else real_fp(c))
+    r = _later(admin, q["stamp"], {KEY: (done + timedelta(days=20)).isoformat()}, add=True)
+    assert r.status_code == 409, r.text
+    assert _state() == before

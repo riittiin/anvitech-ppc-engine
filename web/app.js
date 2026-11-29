@@ -1095,7 +1095,7 @@ function showLaterPanel() {
     return `<tr><td>${escapeHtml(l.so_no)}</td>`
       + `<td>${escapeHtml(l.item_code)} ${escapeHtml(l.item_name || "")}</td>`
       + `<td>${escapeHtml(isoToDdmmyyyy(l.completion))}</td>`
-      + `<td><input type="date" class="no-input no-later-date" data-key="${escapeHtml(key)}" value="${escapeHtml(l.completion)}" /></td></tr>`;
+      + `<td><input type="date" class="no-input no-later-date" data-key="${escapeHtml(key)}" data-quoted="${escapeHtml(l.completion)}" value="${escapeHtml(l.completion)}" /></td></tr>`;
   }).join("");
   el.innerHTML = '<h3>Customer wants it later</h3>'
     + '<p class="explainer">Pick the delivery date the customer wants for each line. '
@@ -1122,25 +1122,39 @@ function showLaterPanel() {
   if (cancel) cancel.onclick = () => { el.classList.add("hidden"); el.innerHTML = ""; };
 }
 
-// {"<so>\x1f<item>": "YYYY-MM-DD"} from the date boxes, or null (with a message
-// on the panel) when any box is blank. The server refuses a blank date too; this
-// only saves the round trip.
+// {"<so>\x1f<item>": "YYYY-MM-DD"} for the lines whose date is LATER than that
+// line's quoted finish, or null (with a message on the panel). A line left at its
+// quoted date is not "wanted later": it is re-planned with the others held back and
+// its new finish becomes its delivery date (spec 6.3), so it is not sent. The
+// server applies the same rule; this only saves the round trip.
 function collectLaterDates() {
   const dates = {};
-  let blank = false;
+  let blank = false, earlier = false;
   document.querySelectorAll(".no-later-date").forEach((inp) => {
-    if (inp.value) dates[inp.dataset.key] = inp.value; else blank = true;
+    if (!inp.value) { blank = true; return; }
+    const quoted = inp.dataset.quoted || "";
+    if (quoted && inp.value < quoted) earlier = true;
+    else if (!quoted || inp.value > quoted) dates[inp.dataset.key] = inp.value;
   });
-  if (blank || !Object.keys(dates).length) {
-    const pg = $("no-later-progress");
+  const pg = $("no-later-progress");
+  if (blank) {
     if (pg) pg.textContent = "Pick a date for every line.";
+    return null;
+  }
+  if (earlier) {
+    if (pg) pg.textContent = 'A date before the quoted finish: use "I need one earlier".';
+    return null;
+  }
+  if (!Object.keys(dates).length) {
+    if (pg) pg.textContent = "Pick a later date for at least one line.";
     return null;
   }
   return dates;
 }
 
-async function postLater(add) {
-  const dates = add ? laterPreviewed : collectLaterDates();
+// Sends exactly ``dates`` (the caller captured them BEFORE the request, so a box
+// edited while the request is in flight can never be stored as "previewed").
+async function postLater(add, dates) {
   if (add && !dates) {
     const pg0 = $("no-later-progress");
     if (pg0) pg0.textContent = "Press Show the plan again before adding.";
@@ -1174,15 +1188,18 @@ async function postLater(add) {
 
 async function previewLater() {
   if (!newOrdersAllowed()) return;
-  const btn = $("no-later-preview");
-  if (btn) btn.disabled = true;
   laterPreviewed = null;
   const old = $("no-later-result");
   if (old) old.innerHTML = "";
+  // Captured BEFORE the await: what is sent is what is stored as previewed.
+  const dates = collectLaterDates();
+  if (!dates) return;
+  const btn = $("no-later-preview");
+  if (btn) btn.disabled = true;
   try {
-    const body = await postLater(false);
+    const body = await postLater(false, dates);
     if (body) {
-      laterPreviewed = collectLaterDates();
+      laterPreviewed = dates;
       renderLaterResult(body);
     }
   } finally {
@@ -1225,7 +1242,7 @@ async function addLater() {
   if (!newOrdersAllowed()) return;
   const btn = $("no-later-add");
   if (btn) btn.disabled = true;
-  const body = await postLater(true);
+  const body = await postLater(true, laterPreviewed);
   if (!body) { if (btn) btn.disabled = false; return; }
   closeLaterPanel();
   const warn = body.warning ? ` <span class="warn">${escapeHtml(body.warning)}</span>` : "";

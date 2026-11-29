@@ -175,3 +175,38 @@ Preview and stored `start_from` were both null on all 6 lines. **PASS.**
 - A held order's later life after its start-from date passes (it would need a
   clock moved forward by weeks, with punches on held steps).
 - Test5 for checks B to E (A covers Test5).
+
+## Final review fixes (2026-11-29, after `f148dbe`)
+
+Five findings of the whole-branch review fixed, each with a test that fails when
+the fix is reverted (7 mutations, each reverted individually with `python3.12 -B`,
+7 of 7 caught):
+
+1. Delay report: a held order's stretch from plan start to 00:00 of its start-from
+   date is one `HELD (customer wants it later)` row, counted as occupied (never
+   re-billed as idle / waiting), with its own summary column
+   `Held (customer wants it later) (days)` and its own xlsx fill. Accounting still
+   closes. The report reads `start_from` from the plan's own SO lines.
+2. A line left at its quoted date is not sent by the page and is treated as not
+   wanted by the server; nothing later at all is refused on both sides with
+   "Pick a later date for at least one line."
+3. The preview captures the dates before the request and stores that same object.
+4. The later path caches its computed results in process memory (last 4), keyed on
+   (stamp, drafts, effective wanted dates); Add reuses the preview's result.
+5. The stamp is re-checked immediately before anything is saved (409, nothing
+   written).
+
+Re-run of `verify_later.py <store-t9> 30` (Test9, serial, quiet machine):
+
+| Accept | later preview | later add (was) | preview vs Orders tab | existing moved |
+|---|---|---|---|---|
+| 1 line | 0.18 s | 1.31 s (1.38 s) | 0 | 0 / 68 |
+| 3 lines | 0.69 s | 1.35 s (2.60 s) | 0 | 0 / 69 |
+| 10 lines | 70.4 s | **1.91 s (63.7 s)** | 0 | 0 / 72 |
+
+Every other check in that run held: 0 entries or published rows before a
+start-from date, 0 routing / qualification / batch-quantity rows, same-item pair
+one start-from date and one batch. The first press of a 10-line accept still costs
+about a minute; the second press (Add) now costs a pin and a plan.
+
+Suite on the fix commit: 1595 passed, 3 skipped, 0 failed.

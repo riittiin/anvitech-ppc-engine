@@ -3675,16 +3675,56 @@ def _quote_inputs(config):
     return plan_run, masters, cfg
 
 
-def _quoted_completions(config, drafts) -> dict:
+# Process-memory cache of the later path's computations (final review finding 4:
+# the 10-line preview and the add each took ~60 s). A preview's result is reused
+# by the add that follows it. Keyed on the stamp (`_plan_fingerprint`: every plan
+# input), the drafts and the effective wanted dates, so a hit is the SAME
+# deterministic function of the SAME inputs; anything else is a miss and is
+# computed exactly as before. Bounded to the last few entries.
+_LATER_CACHE: OrderedDict = OrderedDict()
+_LATER_CACHE_MAX = 4
+_LATER_CACHE_LOCK = threading.Lock()
+
+
+def _later_cache_get(key):
+    with _LATER_CACHE_LOCK:
+        if key in _LATER_CACHE:
+            _LATER_CACHE.move_to_end(key)
+            return _LATER_CACHE[key]
+    return None
+
+
+def _later_cache_put(key, value):
+    with _LATER_CACHE_LOCK:
+        _LATER_CACHE[key] = value
+        _LATER_CACHE.move_to_end(key)
+        while len(_LATER_CACHE) > _LATER_CACHE_MAX:
+            _LATER_CACHE.popitem(last=False)
+
+
+def _quoted_completions(config, drafts, stamp=None) -> dict:
     """(so_no, item_code) -> the plain quote's completion date (None when the line
-    cannot be scheduled), the same number Finish and Optimize shows."""
+    cannot be scheduled), the same number Finish and Optimize shows. Cached on
+    (stamp, drafts) when a stamp is given."""
     from engine import quote as quote_mod
+    ck = None
+    if stamp is not None:
+        ck = ("quoted", stamp, json.dumps(drafts, sort_keys=True, default=str))
+        hit = _later_cache_get(ck)
+        if hit is not None:
+            return hit
     plan_run, masters, cfg = _quote_inputs(config)
     res = quote_mod.quote(plan_run.schedule,
                           optimizer.expected_completion(plan_run.schedule),
                           _draft_quote_lines(drafts, masters), cfg, masters,
                           reserved=_current_reservations())
-    return {(r["so_no"], r["item_code"]): r["completion"] for r in res.lines}
+    out = {(r["so_no"], r["item_code"]): r["completion"] for r in res.lines}
+    if ck is not None:
+        _later_cache_put(ck, out)
+    return out
+
+
+_LATER_NOTHING_WANTED = "Pick a later date for at least one line."
 
 
 def _iso(d):
@@ -3709,8 +3749,7 @@ def later_new_orders(req: LaterRequest, request: Request):
     if not drafts:
         raise HTTPException(status_code=400, detail="There are no new orders.")
     if not req.dates:
-        raise HTTPException(status_code=400,
-                            detail="Give at least one line the date the customer wants.")
+        raise HTTPException(status_code=400, detail=_LATER_NOTHING_WANTED)
     names = {(r["so_no"], r["item_code"]) for r in drafts}
     wanted = {}
     for k, text in req.dates.items():
@@ -3725,8 +3764,8 @@ def later_new_orders(req: LaterRequest, request: Request):
                 status_code=400,
                 detail=f"Give {so_no} the date the customer wants (DD-MM-YYYY).")
 
-    quoted = _quoted_completions(config, drafts)
-    for (so_no, item_code), d in wanted.items():
+    quoted = _quoted_completions(config, drafts, stamp=req.stamp)
+    for (so_no, item_code), d in list(wanted.items()):
         done = quoted.get((so_no, item_code))
         if done is None:
             raise HTTPException(
@@ -3737,12 +3776,23 @@ def later_new_orders(req: LaterRequest, request: Request):
                 status_code=400,
                 detail=(f"{so_no} can be ready on {done:%d-%m-%Y} at the earliest. "
                         f"For a date before that, use \"I need one earlier\"."))
+        if d == done:
+            # Left at its quoted date: not wanted later. Spec 6.3: it is re-planned
+            # with the others held back and its new finish becomes its delivery date.
+            del wanted[(so_no, item_code)]
+    if not wanted:
+        raise HTTPException(status_code=400, detail=_LATER_NOTHING_WANTED)
 
-    plan_run, masters, cfg = _quote_inputs(config)
-    res = quote_mod.quote_later(plan_run.schedule,
-                                optimizer.expected_completion(plan_run.schedule),
-                                _draft_quote_lines(drafts, masters), wanted, cfg, masters,
-                                reserved=_current_reservations())
+    ck = ("later", req.stamp, json.dumps(drafts, sort_keys=True, default=str),
+          tuple(sorted((k[0], k[1], d.isoformat()) for k, d in wanted.items())))
+    res = _later_cache_get(ck)
+    if res is None:
+        plan_run, masters, cfg = _quote_inputs(config)
+        res = quote_mod.quote_later(plan_run.schedule,
+                                    optimizer.expected_completion(plan_run.schedule),
+                                    _draft_quote_lines(drafts, masters), wanted, cfg,
+                                    masters, reserved=_current_reservations())
+        _later_cache_put(ck, res)
     out = {
         "verified": res.verified,
         "lines": [{"so_no": r["so_no"], "item_code": r["item_code"],
@@ -3772,6 +3822,14 @@ def later_new_orders(req: LaterRequest, request: Request):
                     delivery_date=r["delivery_date"], first_seen=today,
                     start_from=r["start_from"])
               for r in res.lines]
+    # The stamp again, immediately before anything is written: a plan that moved
+    # while this request computed (or while the cached preview sat) would make the
+    # computed dates untrue. Nothing has been written yet.
+    if _plan_fingerprint(config) != req.stamp:
+        raise HTTPException(
+            status_code=409,
+            detail=("The plan has changed since this quote. "
+                    "Press Finish and Optimize again to get a fresh date."))
     return {**out, **_save_accept(config, res, orders)}
 
 
@@ -4425,12 +4483,14 @@ _DELAY_FILLS = {
     "OFF-MACHINE": "BDD7EE",
     "IDLE (capacity free)": "FFC7CE",    # red — machine AND operator free, work waiting
     "MAINTENANCE (machine down)": "D9C2E9",  # purple — the machine was out of service
+    "HELD (customer wants it later)": "E2EFDA",  # pale green — held on purpose until its start-from date
 }
 _DELAY_SUMMARY_COLS = ["SO No", "Item Code", "Item Name", "Ordered Qty", "SO Delivery Date",
                        "Expected Completion", "Days Late", "Working (days)",
                        "Waiting: machine (days)", "Waiting: off-hours (days)",
                        "Waiting: crew (days)", "Outsourced (days)",
-                       "Idle: capacity free (days)", "Maintenance (days)", "Why"]
+                       "Idle: capacity free (days)", "Maintenance (days)",
+                       "Held (customer wants it later) (days)", "Why"]
 _DELAY_DETAIL_COLS = ["SO No", "Item Code", "State", "Process", "Machine", "Operator",
                       "From", "To", "Hours", "Why"]
 

@@ -14,8 +14,12 @@ WAITING intervals, and every wait is attributed to a concrete cause:
                      "machine free, operator free" for a shift nobody could have worked)
   * idle capacity  — machine free, a qualified operator free too, and still nothing was
                      scheduled. Spare capacity, not a shortage of anything.
+  * held           — the customer wants the order later: nothing of it may be made
+                     before its start-from date (Add New Orders, 2026-11-29), so the
+                     time from plan start to that date is the customer's choice, not a
+                     wait on anything in the shop.
 
-RUNNING + OUTSOURCED + all WAIT == the order's whole span, so every hour is accounted
+RUNNING + OUTSOURCED + HELD + all WAIT == the order's whole span, so every hour is accounted
 for. See docs/superpowers/specs/2026-07-28-delay-justification-report-design.md.
 
 **The 2026-08-09 rewrite (owner audit).** Three defects, all measured on the live
@@ -53,6 +57,7 @@ from .optimizer import expected_completion
 from .worktime import WorkClock
 
 _OS_LANE = "OS / Outsourced"
+HELD_STATE = "HELD (customer wants it later)"
 _OFF_LANES = {_OS_LANE, "Off-machine"}
 
 
@@ -337,6 +342,8 @@ def _why_summary(days_late, buckets):
         parts.append(f"{buckets['idle']}d machine and operator both free")
     if buckets.get("maintenance", 0) > 0:
         parts.append(f"{buckets['maintenance']}d machine out for maintenance")
+    if buckets.get("held", 0) > 0:
+        parts.append(f"{buckets['held']}d held (customer wants it later)")
     return f"{days_late} days late — " + ", ".join(parts) if parts else f"{days_late} days late"
 
 
@@ -410,6 +417,20 @@ def build_delay_report(schedule, so_lines, batches_prioritized, config, masters,
                                             datetime.min.time()))
         this_rank = rank.get((so, item), 10 ** 9)
         rows = []
+        # A held order ("customer wants it later") may not start before 00:00 of its
+        # start-from date. That stretch is the customer's choice: billing it as idle
+        # capacity or a wait would attribute a cause the report did not check. It is
+        # one HELD row, counted as occupied so the gap analysis never re-bills it.
+        sf = getattr(line, "start_from", None)
+        if sf is not None:
+            held_to = min(datetime.combine(sf, datetime.min.time()), completion)
+            for (ha, hb) in _gaps(plan_start, held_to, occupied):
+                rows.append({"State": HELD_STATE, "Process": "", "Machine": "",
+                             "Operator": "", "From": ha, "To": hb,
+                             "Hours": round(_hours(ha, hb), 2),
+                             "Why": ("The customer wants it later: nothing of this order "
+                                     f"is made before {sf.strftime('%d-%m-%Y')}")})
+                occupied = _merge(occupied + [(ha, hb)])
         for e in ops:
             rows.append({"State": "RUNNING", "Process": f"{e.process_seq}. {e.process_name}",
                          "Machine": e.machine, "Operator": e.operator_label(),
@@ -441,7 +462,7 @@ def build_delay_report(schedule, so_lines, batches_prioritized, config, masters,
         # parallel split / overlap — so summing each RUNNING row would double-count).
         # Waits are the complement of the merged running, so work + waits == span exactly.
         buckets = {"machine": 0.0, "off": 0.0, "crew": 0.0, "outsourced": 0.0,
-                   "idle": 0.0, "maintenance": 0.0,
+                   "idle": 0.0, "maintenance": 0.0, "held": 0.0,
                    "work": sum(_hours(s, e) for s, e in running)}
         for r in rows:
             if r["State"] == "WAITING (machine busy)":
@@ -456,6 +477,8 @@ def build_delay_report(schedule, so_lines, batches_prioritized, config, masters,
                 buckets["idle"] += r["Hours"]
             elif r["State"] == "MAINTENANCE (machine down)":
                 buckets["maintenance"] += r["Hours"]
+            elif r["State"] == HELD_STATE:
+                buckets["held"] += r["Hours"]
         days = {k: round(v / 24.0, 1) for k, v in buckets.items()}
         completion_date = completion_by_key.get((so, item), completion.date())
         days_late = (completion_date - line.delivery_date).days
@@ -468,6 +491,7 @@ def build_delay_report(schedule, so_lines, batches_prioritized, config, masters,
             "Outsourced (days)": days["outsourced"],
             "Idle: capacity free (days)": days["idle"],
             "Maintenance (days)": days["maintenance"],
+            "Held (customer wants it later) (days)": days["held"],
             "Why": _why_summary(days_late, days)})
         detail.extend(rows)
 
