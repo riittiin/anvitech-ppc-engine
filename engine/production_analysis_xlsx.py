@@ -60,7 +60,7 @@ FORMAT_COLUMNS = (
 FIRST_ROW_MINUTES = "Shift minutes (first row of shift)"
 WORK_COLUMNS = (
     "Working minutes in shift (after break)", "Setting credit in Min",
-    "Other work credited in Min", "Downtime taken out in Min",
+    "Downtime taken out in Min",
     "Standard minutes earned", "Operator minutes earned",
     "Shift minutes available", "Shift minutes judged on", FIRST_ROW_MINUTES, "Counted in the month", "Note",
 )
@@ -146,11 +146,10 @@ def _line(sh, k, row, shift, a, b, default_setup):
     w = sh.col("Working minutes in shift (after break)")
     std, act = sh.col("Std. setting time in Min"), sh.col("Actual setting time in Min")
     taken_out = [sh.col(c) for c in ("No power (in Min)", "Machine Breakdown (in Min)",
-                                     "Tool problem (in Min)", "No Load (in Min)")]
-    other = sh.col("Other work done (in Min)")
+                                     "Tool problem (in Min)", "No Load (in Min)",
+                                     "Other work done (in Min)")]
     v = sh.col("Total Actual Qty")
-    cr, ow, ea = (sh.col("Setting credit in Min"), sh.col("Other work credited in Min"),
-                  sh.col("Standard minutes earned"))
+    cr, ea = sh.col("Setting credit in Min"), sh.col("Standard minutes earned")
     for name in pa.INPUT_COLUMNS:
         sh.put(k, name, row[name])
     # Minutes available never count past the shift's working minutes (the meal
@@ -162,14 +161,12 @@ def _line(sh, k, row, shift, a, b, default_setup):
     # A setup was typed: credit the standard (the default when it is blank).
     sh.put(k, "Setting credit in Min", row["Setting credit in Min"],
            f"=IF(N({act}{n})>0,IF(N({std}{n})>0,{std}{n},{default_setup:g}),0)")
-    sh.put(k, "Other work credited in Min", row["Other work credited in Min"],
-           f"=N({other}{n})")
     sh.put(k, "Downtime taken out in Min", row["Downtime taken out in Min"],
            "=" + "+".join(f"N({c}{n})" for c in taken_out))
     sh.put(k, "Standard minutes earned", row["Standard minutes earned"],
            f'=IF(ISNUMBER({g}{n}),{v}{n}*{g}{n},"-")')
     sh.put(k, "Operator minutes earned", row["Operator minutes earned"],
-           f'=IF(ISNUMBER({ea}{n}),{ea}{n}+{cr}{n}+{ow}{n},"-")')
+           f'=IF(ISNUMBER({ea}{n}),{ea}{n}+{cr}{n},"-")')
 
     # The shift's figures, the same on every row of the shift.
     blk = lambda name: sh.rng(name, a, b, absolute=True, other=False)
@@ -248,7 +245,7 @@ def _month(sh, rows, detail_sh, n_rows):
         sh.put(k, "Minutes available in shift", row["Minutes available in shift"] or 0,
                f"=SUMIFS({s(FIRST_ROW_MINUTES)},{s('Operator')},{op},{yes})")
         for name in ("Actual setting time in Min", "Setting credit in Min",
-                     "Other work credited in Min", "Downtime taken out in Min",
+                     "Downtime taken out in Min",
                      "No operator (in Min)",
                      "Standard minutes earned", "Operator minutes earned"):
             sh.put(k, name, row[name] or 0, f"=SUMIFS({s(name)},{s('Operator')},{op},{yes})")
@@ -283,20 +280,17 @@ HOW_ROWS = (
      "= the Standard setting time, on a line where an Actual setting time was typed (a setup "
      "happened). Blank standard = the default 90. No actual setting typed (the job ran on in "
      "continuation) = 0. Faster or slower than standard, the operator earns the standard."),
-    ("Each line: Other work credited",
-     "= Other work done. He was working for the company, so these minutes are added to "
-     "what he earned."),
     ("Each line: Downtime taken out",
-     "= No power + Machine breakdown + Tool problem + No load. Not the operator's mistake "
-     "and he could not work, so these minutes are taken out of the time he is judged on. "
-     "They are never added to what he earned."),
+     "= No power + Machine breakdown + Tool problem + No load + Other work done. Time he "
+     "could not spend on his own work, so these minutes are taken out of the time he is "
+     "judged on. They are never added to what he earned."),
     ("Not credited",
      "No operator (his mistake) and any actual setting time beyond the standard. They count "
      "against the operator."),
     ("Each line: Standard minutes earned",
      "= Total Actual Qty x Cycle time. The minutes the pieces should take at standard pace."),
     ("Each line: Operator minutes earned",
-     "= Standard minutes earned + Setting credit + Other work credited"),
+     "= Standard minutes earned + Setting credit"),
     ("Working minutes in shift (after break)",
      "1st shift 08:00-19:00 = 660 minutes less the 13:00-13:30 lunch = 630. 2nd shift "
      "19:00-05:00 = 600 minutes less the 22:00-22:30 dinner = 570. Nobody works in a break."),
