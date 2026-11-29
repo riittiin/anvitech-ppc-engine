@@ -149,8 +149,8 @@ def test_existing_orders_never_move(shop):
 
 
 def test_the_result_comes_from_a_final_run_with_every_chosen_date(shop, monkeypatch):
-    """verified / moved / violations are computed on the FINAL run: a final run
-    that reports a moved order must reach the caller."""
+    """The returned result comes from a FINAL quote() run that carries every
+    chosen start-from date (the last quote() call is made with them)."""
     line = Q.QuoteLine("N1", A, "x", 100)
     d = _quoted(shop, [line]).lines[0]["completion"]
     real = Q.quote
@@ -185,3 +185,42 @@ def test_a_hold_back_to_the_plan_start_is_no_start_date(shop):
     assert row["completion"] == d
     assert row["delivery_date"] == wanted
     assert row["meets"] is True
+
+
+def test_a_later_group_never_pushes_an_earlier_group_past_its_target(shop):
+    """Item A (searched first: equal targets, item-code order) is held, then
+    item B's search must not pick a date whose work pushes A past A's target.
+    Without the protection B is held to 04-04 and A slips to 06-04 (target
+    05-04)."""
+    l1 = Q.QuoteLine("N1", A, "x", 400)
+    l2 = Q.QuoteLine("N2", B, "y", 100)
+    d = max(r["completion"] for r in _quoted(shop, [l1, l2]).lines)
+    wanted = {("N1", A): d + timedelta(days=10), ("N2", B): d + timedelta(days=10)}
+    res = _later(shop, [l1, l2], wanted)
+    r1, r2 = _row(res, "N1"), _row(res, "N2")
+    assert r1["start_from"] is not None and r2["start_from"] is not None
+    assert all(r["meets"] for r in res.lines)
+    assert r1["completion"] <= wanted[("N1", A)] - timedelta(days=4)
+    assert r2["completion"] <= wanted[("N2", B)] - timedelta(days=4)
+    assert res.verified is True
+
+
+def test_an_unwanted_line_of_a_held_item_is_not_held_and_stays_its_own_batch(shop):
+    """One line of item A wanted later, another of item A wanted now: the
+    unwanted one is not held, the hold is not dropped, and they are two
+    batches (two setups, the real cost of one now and one later)."""
+    held = Q.QuoteLine("N1", A, "x", 100)
+    now = Q.QuoteLine("N2", A, "x", 80)
+    d = max(r["completion"] for r in _quoted(shop, [held, now]).lines)
+    res = _later(shop, [held, now], {("N1", A): d + timedelta(days=40)})
+    r1, r2 = _row(res, "N1"), _row(res, "N2")
+    assert r1["start_from"] is not None
+    assert r2["start_from"] is None
+    assert r2["delivery_date"] == r2["completion"]
+    batches = {}
+    for e in res.entries:
+        if e.item_code == A:
+            batches.setdefault(e.batch_id, set()).update(e.so_refs)
+    assert sorted(map(sorted, batches.values())) == [["N1"], ["N2"]]
+    assert all(e.start.date() >= r1["start_from"]
+               for e in res.entries if "N1" in e.so_refs)

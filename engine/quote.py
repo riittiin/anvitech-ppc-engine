@@ -359,7 +359,13 @@ def quote_later(existing_entries, existing_expected, new_lines, wanted,
     start-from date (searched jointly against the earliest typed date of the
     item), so Rule 1 still clubs them and they pay one setup. Item groups are
     searched earliest target first, each against the accept with the dates
-    already chosen for the groups before it.
+    already chosen for the groups before it, and a later group may never push
+    an earlier group that met its target past it: every candidate must also
+    keep those lines on or before their own targets.
+
+    A line NOT in ``wanted`` is never held, even when it shares an item code
+    with a held line: they stay two batches (one is wanted now, one later), and
+    the second setup is the real cost of that.
 
     Every candidate is evaluated by ``quote()`` itself, so it is stage 2 against
     the occupancy of the plan in force and no existing order can move. The
@@ -393,6 +399,10 @@ def quote_later(existing_entries, existing_expected, new_lines, wanted,
             groups.setdefault(l.item_code, []).append(key(l))
     targets = {item: min(wanted[k] for k in ks) - margin for item, ks in groups.items()}
 
+    # Wanted lines of groups already decided that met their target then; no
+    # later group may push them past their own target (wanted - margin).
+    protected: list = []
+
     for item in sorted(groups, key=lambda i: (targets[i], i)):
         keys, target = groups[item], targets[item]
         cache = {}
@@ -405,13 +415,16 @@ def quote_later(existing_entries, existing_expected, new_lines, wanted,
                 res = quote(existing_entries, existing_expected, with_starts(trial),
                             config, masters, reserved=reserved)
                 got = {(r["so_no"], r["item_code"]): r["completion"] for r in res.lines}
-                cache[day] = all(got.get(k) is not None and got[k] <= target
-                                 for k in keys)
+                cache[day] = (
+                    all(got.get(k) is not None and got[k] <= target for k in keys)
+                    and all(got.get(k) is not None and got[k] <= wanted[k] - margin
+                            for k in protected))
             return cache[day]
 
         lo, hi = plan_start, target
         if hi <= lo or not meets(lo):
             continue
+        protected.extend(keys)
         a, b = lo.toordinal(), hi.toordinal()      # meets(a) holds
         while a < b:
             mid = (a + b + 1) // 2
