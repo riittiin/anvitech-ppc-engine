@@ -749,6 +749,15 @@ class AddNewOrdersRequest(BaseModel):
     stamp: str
 
 
+class LaterRequest(BaseModel):
+    # "Customer wants it later" (2026-11-29). ``dates``: "<so_no>\x1f<item_code>" ->
+    # the ISO date the customer wants that draft line delivered (later than quoted).
+    # ``add=False`` is a preview and writes nothing.
+    stamp: str
+    dates: dict[str, str] = {}
+    add: bool = False
+
+
 class PreponeRequest(BaseModel):
     # "<so_no>\x1f<item_code>" -> the ISO date the director typed for that draft line.
     targets: dict[str, str] = {}
@@ -3554,11 +3563,19 @@ def add_new_orders(req: AddNewOrdersRequest, request: Request):
         raise HTTPException(status_code=400, detail=bad[0]["error"])
 
     today = _ist_today().isoformat()
-    by_key = {(r["so_no"], r["item_code"]): r for r in res.lines}
     orders = [Order(so_no=r["so_no"], item_code=r["item_code"],
                     item_name=r["item_name"], ordered_qty=float(r["qty"]),
                     delivery_date=r["completion"], first_seen=today)
               for r in res.lines]
+    return _save_accept(config, res, orders)
+
+
+def _save_accept(config, res, orders) -> dict:
+    """Save one accept: queue its arrival group (in the winning order,
+    ``res.order``), then the orders, then clear the drafts and the plan cache,
+    then pin the new lines into the published plan. Shared by
+    ``/new-orders/add`` and ``/new-orders/later``, so both save an accept the
+    one way. Returns the response body (``added``, ``orders``, ``warning``)."""
     # Appended as ONE ARRIVAL GROUP, ordered by the WINNING arrangement
     # (`res.order`) rather than draft order (2026-09-08 review finding 2,
     # corrected 2026-09-11): a group is the unit `_plan`'s stage 2 replans
@@ -3567,6 +3584,7 @@ def add_new_orders(req: AddNewOrdersRequest, request: Request):
     # did — a group planned one line at a time could never reproduce a
     # multi-line quote (Rule 1 would never see the lines together to club
     # them). The group as a whole still chains behind every earlier accept.
+    by_key = {(o.so_no, o.item_code) for o in orders}
     new_group = [list(k) for k in res.order if tuple(k) in by_key]
     # Queue BEFORE orders (2026-09-11 review, Minor): a crash between the two
     # writes used to leave these orders in the book but unqueued — free to be
@@ -3599,7 +3617,12 @@ def add_new_orders(req: AddNewOrdersRequest, request: Request):
         _auto_note_write(warning)
     out = {"added": len(orders),
            "orders": [{"so_no": o.so_no, "item_code": o.item_code,
-                       "delivery_date": o.delivery_date.isoformat()} for o in orders]}
+                       "delivery_date": o.delivery_date.isoformat(),
+                       # Only a held order carries the key, so the plain add's
+                       # answer is exactly what it always was.
+                       **({"start_from": o.start_from.isoformat()}
+                          if o.start_from else {})}
+                      for o in orders]}
     if warning:
         out["warning"] = warning
     return out
@@ -3629,6 +3652,127 @@ def _pin_new_orders(config, orders) -> None:
                     r["placed"] = base + r["placed"]
             book_store.save_last_applied_schedule(existing + add)
         _PLAN_CACHE["key"] = None
+
+
+# --------------------------------------------------------------------------- #
+# "Customer wants it later" (2026-11-29 spec): the director picks a LATER date
+# per draft line. The line gets a fixed start-from date (the latest day it can
+# start and still finish LATER_MARGIN_DAYS before that date) and is added at
+# once, planned against the plan in force exactly like a plain add, so no
+# existing order can move.
+# --------------------------------------------------------------------------- #
+def _quote_inputs(config):
+    """The plan in force, its masters and its resolved config, as the quote and
+    the add path read them (503 when the plan is not available)."""
+    _plan(config)                                  # ensures the artifacts are fresh
+    art = _PLAN_CACHE.get("artifacts") or {}
+    plan_run = art.get("plan_run")
+    if plan_run is None:
+        raise HTTPException(status_code=503,
+                            detail="The plan is not available right now. Try again.")
+    masters = art.get("masters") or _current_masters()
+    cfg = art.get("config") or _resolve_config(config)
+    return plan_run, masters, cfg
+
+
+def _quoted_completions(config, drafts) -> dict:
+    """(so_no, item_code) -> the plain quote's completion date (None when the line
+    cannot be scheduled), the same number Finish and Optimize shows."""
+    from engine import quote as quote_mod
+    plan_run, masters, cfg = _quote_inputs(config)
+    res = quote_mod.quote(plan_run.schedule,
+                          optimizer.expected_completion(plan_run.schedule),
+                          _draft_quote_lines(drafts, masters), cfg, masters,
+                          reserved=_current_reservations())
+    return {(r["so_no"], r["item_code"]): r["completion"] for r in res.lines}
+
+
+def _iso(d):
+    return d.isoformat() if d else None
+
+
+@app.post("/new-orders/later")
+def later_new_orders(req: LaterRequest, request: Request):
+    """Preview (``add=false``, writes nothing) or add (``add=true``) the draft
+    lines with the later delivery dates the customer asked for. Admin only.
+    Refused with 409 when the plan has moved since the quote (same stamp rule as
+    ``/new-orders/add``), 400 on a missing, unreadable or earlier-than-quoted date."""
+    require_admin(request)
+    from engine import quote as quote_mod
+    config = _load_plan_config()
+    if req.stamp != _plan_fingerprint(config):
+        raise HTTPException(
+            status_code=409,
+            detail=("The plan has changed since this quote. "
+                    "Press Finish and Optimize again to get a fresh date."))
+    drafts = book_store.load_new_order_drafts()
+    if not drafts:
+        raise HTTPException(status_code=400, detail="There are no new orders.")
+    if not req.dates:
+        raise HTTPException(status_code=400,
+                            detail="Give at least one line the date the customer wants.")
+    names = {(r["so_no"], r["item_code"]) for r in drafts}
+    wanted = {}
+    for k, text in req.dates.items():
+        so_no, _, item_code = k.partition(KEY_SEP)
+        if (so_no, item_code) not in names:
+            raise HTTPException(status_code=400,
+                                detail=f"{so_no or k} is not one of the new orders.")
+        try:
+            wanted[(so_no, item_code)] = date.fromisoformat((text or "").strip())
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Give {so_no} the date the customer wants (DD-MM-YYYY).")
+
+    quoted = _quoted_completions(config, drafts)
+    for (so_no, item_code), d in wanted.items():
+        done = quoted.get((so_no, item_code))
+        if done is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{so_no} / {item_code} cannot be scheduled, so it cannot be held.")
+        if d < done:
+            raise HTTPException(
+                status_code=400,
+                detail=(f"{so_no} can be ready on {done:%d-%m-%Y} at the earliest. "
+                        f"For a date before that, use \"I need one earlier\"."))
+
+    plan_run, masters, cfg = _quote_inputs(config)
+    res = quote_mod.quote_later(plan_run.schedule,
+                                optimizer.expected_completion(plan_run.schedule),
+                                _draft_quote_lines(drafts, masters), wanted, cfg, masters,
+                                reserved=_current_reservations())
+    out = {
+        "verified": res.verified,
+        "lines": [{"so_no": r["so_no"], "item_code": r["item_code"],
+                   "item_name": r["item_name"], "qty": r["qty"],
+                   "completion": _iso(r["completion"]),
+                   "start_from": _iso(r["start_from"]),
+                   "delivery_date": _iso(r["delivery_date"]),
+                   "meets": bool(r["meets"])} for r in res.lines],
+        "existing_count": res.existing_count,
+        "stamp": _plan_fingerprint(config),
+    }
+    if not req.add:
+        return out
+    if not res.verified:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The quote could not be confirmed: {_quote_refusal_reason(res)}. "
+                   "Press Finish and Optimize again.")
+    bad = [r for r in res.lines if r["completion"] is None]
+    if bad:
+        raise HTTPException(status_code=400, detail=bad[0]["error"])
+    today = _ist_today().isoformat()
+    # A line the customer wants later keeps the typed date as its delivery date even
+    # when it cannot be met (the screen shows it red); its start-from date is fixed.
+    orders = [Order(so_no=r["so_no"], item_code=r["item_code"],
+                    item_name=r["item_name"], ordered_qty=float(r["qty"]),
+                    delivery_date=r["delivery_date"], first_seen=today,
+                    start_from=r["start_from"])
+              for r in res.lines]
+    return {**out, **_save_accept(config, res, orders)}
 
 
 # --------------------------------------------------------------------------- #
@@ -3692,6 +3836,17 @@ def prepone_new_orders(req: PreponeRequest, request: Request):
         except ValueError:
             raise HTTPException(status_code=400, detail=f"{target} is not a date.")
         row["target_date"] = target
+    # Earlier only: a date after the quoted one is "Customer wants it later", which
+    # holds the order back instead of re-optimizing the whole book (2026-11-29).
+    # Compared with the quote as Finish and Optimize showed it (the stored drafts).
+    quoted = _quoted_completions(_load_plan_config(), book_store.load_new_order_drafts())
+    for row in drafts:
+        done = quoted.get((row["so_no"], row["item_code"]))
+        if done is not None and date.fromisoformat(row["target_date"]) > done:
+            raise HTTPException(
+                status_code=400,
+                detail=(f"{row['so_no']} is already quoted for {done:%d-%m-%Y}. "
+                        "Use \"Customer wants it later\" for a date after the quoted one."))
     book_store.save_new_order_drafts(drafts)
 
     extra = _new_order_extras(drafts, masters, _ist_today().isoformat(),
