@@ -357,6 +357,7 @@ def active_so_lines(active_orders: dict, actuals, masters=None) -> list:
             commitment=o.commitment, promised_date=o.promised_date,
             process_done_on=on,
             must_finish_by=getattr(o, "must_finish_by", None),
+            start_from=getattr(o, "start_from", None),
         ))
     return lines
 
@@ -417,6 +418,7 @@ def order_rows(active_orders: dict, completed_orders: dict, actuals, masters=Non
             "Finished (good)": done,
             "Remaining": remaining,
             "SO Delivery Date": fmt_date(o.delivery_date),
+            "Starts from": fmt_date(o.start_from) if o.start_from else "",
             "Status": status,
             "Completed On": fmt_date(o.completed_on) if o.completed_on else "",
             "Lane": o.commitment,

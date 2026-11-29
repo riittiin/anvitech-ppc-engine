@@ -66,6 +66,9 @@ class SOLine:
     # Orders (2026-10-27). The search weighs a miss above everything else. None = no
     # such date. Carried only for the length of that one search.
     must_finish_by: Optional[date] = None
+    # Nothing of this line may be made before this date ("customer wants it later"):
+    # a FIXED date, copied from the stored Order. None = start whenever.
+    start_from: Optional[date] = None
 
     @property
     def key(self):
@@ -119,6 +122,9 @@ class Batch:
     process_done_on: Optional[dict] = None
     # The tightest must-finish date of the merged lines (Rule 1). None = none.
     must_finish_by: Optional[date] = None
+    # The shared start-from date of the merged lines (Rule 1 never clubs lines with
+    # different ones). None = no hold.
+    start_from: Optional[date] = None
 
     def as_row(self):
         return {
@@ -524,6 +530,10 @@ class Order:
     # on the draft orders of an "ask for an earlier date" search, never stored in the
     # book. Serialized only when set, so every stored order is byte-identical.
     must_finish_by: Optional[date] = None
+    # A FIXED date before which nothing of this order is made (customer wants it
+    # later). STORED in the book; serialized only when set, so every existing stored
+    # order is byte-identical.
+    start_from: Optional[date] = None
 
     @property
     def key(self):
@@ -534,6 +544,8 @@ class Order:
         d = self._to_json()
         if self.must_finish_by is not None:
             d["must_finish_by"] = self.must_finish_by.isoformat()
+        if self.start_from is not None:
+            d["start_from"] = self.start_from.isoformat()
         return d
 
     def _to_json(self):
@@ -574,6 +586,8 @@ class Order:
                           if d.get("completed_on") else None),
             must_finish_by=(date.fromisoformat(d["must_finish_by"])
                             if d.get("must_finish_by") else None),
+            start_from=(date.fromisoformat(d["start_from"])
+                        if d.get("start_from") else None),
         )
 
 

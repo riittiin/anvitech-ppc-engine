@@ -172,6 +172,9 @@ def book_signature(so_lines, absences=None, frozen=None, downtimes=None):
          # the auto trigger would call a date-only edit "nothing changed" and never
          # re-sequence around the new date.
          str(getattr(l, "delivery_date", None)))
+        # A held line (start_from) is part of the book; appended only when set so a
+        # book with none hashes exactly as before.
+        + ((str(l.start_from),) if getattr(l, "start_from", None) is not None else ())
         for l in so_lines)
     parts = [rows, sorted((a.get("operator", ""), a.get("from_date", ""),
                           a.get("to_date", "")) for a in (absences or []))]

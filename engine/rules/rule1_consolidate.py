@@ -14,6 +14,7 @@ priority in Rule 2).
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import date
 
 from ..models import Batch, fmt_date
 
@@ -22,16 +23,20 @@ def run(so_lines, config=None, notes=None, masters=None, **kw):
     notes = notes if notes is not None else []
     window = config.consolidation_window_days if config else 10
 
+    # Lines are grouped by (item, start_from): lines held until different dates are
+    # never clubbed, or the batch would start early for one or late for the other.
+    # An unheld line sorts first, so a book with no start_from is unchanged.
     by_item = defaultdict(list)
     for so in so_lines:
-        by_item[so.item_code].append(so)
+        by_item[(so.item_code, getattr(so, "start_from", None))].append(so)
 
     batches = []
     batch_counter = 0
-    for item_code in sorted(by_item.keys()):
+    for item_code, _start in sorted(by_item.keys(),
+                                    key=lambda k: (k[0], k[1] is not None, k[1] or date.min)):
         # Lines sorted by SO delivery date; the batch's SO delivery date is the
         # earliest one in the group (the binding customer commitment).
-        lines = sorted(by_item[item_code], key=lambda s: s.delivery_date)
+        lines = sorted(by_item[(item_code, _start)], key=lambda s: s.delivery_date)
         current = None
         for line in lines:
             if current is None or (line.delivery_date - current["so_date"]).days > window:
@@ -128,4 +133,5 @@ def _finalize(cur, idx) -> Batch:
         must_finish_by=min((l.must_finish_by for l in cur["lines"]
                             if getattr(l, "must_finish_by", None) is not None),
                            default=None),
+        start_from=getattr(cur["lines"][0], "start_from", None),
     )
