@@ -210,3 +210,26 @@ one start-from date and one batch. The first press of a 10-line accept still cos
 about a minute; the second press (Add) now costs a pin and a plan.
 
 Suite on the fix commit: 1595 passed, 3 skipped, 0 failed.
+
+## Live-store copy (2026-11-29, before push)
+
+READ-ONLY copy of the live Atlas store into a scratch LocalStore (`find()` only; nothing
+written back): 63 active orders, 242 completed, 2,145 punches, a 600-row published plan,
+12 frozen steps, a new-order queue of 10 arrival groups, 1 machine break. Harnesses
+`plan_hash.py` and `verify_later.py` (this folder) pointed at the copy, clock 29-11-2026 07:00.
+
+- Identity, base fd4f221 vs head 536d93e, no held order: 4 of 4 stages identical
+  (clean, +3 punches, +6 punches, after Done with 18 frozen steps).
+- Real flow, chains of 1 / 3 / 10 lines at +30 / +60 / +90 days (9 accepts, 42 lines,
+  incl. same-item pairs and unwanted lines): preview vs Orders tab 0 mismatches, add vs
+  Orders tab 0; existing orders moved 0 (62-66 checked per accept); every accept verified;
+  every wanted line meets its date; same-item pairs one start date, one batch; unwanted
+  lines never held; stored delivery = typed date; held-work entries before their start
+  date 0 (104 entries checked), published rows before it 0; routing / qualification /
+  batch-quantity rows 0.
+- After Done and after a local Optimize + apply (+30 chain, 11 held orders): all of the
+  above still 0, queue cleared, start dates unchanged.
+- Dates 1-3 days after the quote: no start date, delivery = typed date, Orders tab =
+  preview, 0 existing orders moved.
+- Time, live book: preview 0.4 s (1 line), 0.9 s (3 lines), 36-43 s (10 lines); add after
+  a preview 0.8-1.0 s at every size.
