@@ -466,6 +466,7 @@ def _orders_from_batches(batches, masters, first_start=None):
             promise_date=promise_date,
             os_sent=os_sent,
             must_finish_by=getattr(b, "must_finish_by", None),
+            start_from=getattr(b, "start_from", None),
         ))
         batch_by_key[key] = b
     return orders, batch_by_key
@@ -805,6 +806,39 @@ def batch_quantity_violations(entries, batches, masters=None):
             "message": (f"the plan runs {biggest[k]:.0f} pieces of '{name_of[k]}' but "
                         f"{want:.0f} are still to be made ({refs[bid]}); "
                         f"{want - biggest[k]:.0f} pieces are in no plan")})
+    return out
+
+
+def start_from_violations(entries, batches):
+    """Every entry the plan starts before its order's start-from date.
+
+    Pure; returns ``[{"kind", "ref", "message"}]``, empty when clean. Sibling of
+    ``routing_order_violations`` and surfaced the same way (``api._report_for_book``,
+    non-blocking). A held order ("customer wants it later", 2026-11-29) may not have
+    anything made before 00:00 of its start-from date; the decoder starts the order's
+    clock there, and this checks that every path that places work honoured it.
+    Entries are mapped to their batch by ``batch_id``, as in
+    ``batch_quantity_violations``."""
+    hold = {}
+    refs = {}
+    for b in batches or []:
+        sf = getattr(b, "start_from", None)
+        if sf is not None:
+            hold[b.batch_id] = sf
+            refs[b.batch_id] = ", ".join(getattr(b, "source_so_refs", None) or []) or b.batch_id
+    out = []
+    if not hold:
+        return out
+    for e in entries or []:
+        sf = hold.get(e.batch_id)
+        if sf is None or e.start >= datetime.combine(sf, time.min):
+            continue
+        out.append({
+            "kind": "STARTED_BEFORE_START_DATE",
+            "ref": f"{refs[e.batch_id]} / {e.process_name}",
+            "message": (f"'{e.process_name}' of {refs[e.batch_id]} starts on "
+                        f"{e.machine} at {e.start:%d-%m-%Y %H:%M}, before the order's "
+                        f"start-from date {sf:%d-%m-%Y}")})
     return out
 
 

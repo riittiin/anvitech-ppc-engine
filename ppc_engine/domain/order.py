@@ -43,6 +43,11 @@ class Order:
                     day past it above everything else, so a plan that meets it always
                     beats one that does not. ``None`` = no such date, byte-identical to
                     before. Excluded from equality/hash.
+        start_from: Nothing of this order may be made before 00:00 of this date
+                    (Add New Orders, "customer wants it later", 2026-11-29). The
+                    decoder starts the order's clock there instead of at the plan
+                    start, so every placement path waits for it. ``None`` = start
+                    whenever, byte-identical to before. Excluded from equality/hash.
     """
 
     so_no: str
@@ -54,6 +59,7 @@ class Order:
     promise_date: date | None = field(default=None, compare=False)
     os_sent: dict | None = field(default=None, compare=False)
     must_finish_by: date | None = field(default=None, compare=False)
+    start_from: date | None = field(default=None, compare=False)
 
     @property
     def key(self) -> tuple[str, str]:

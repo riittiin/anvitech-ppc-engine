@@ -22,7 +22,7 @@ are later, measured layers, not hidden flags.
 from __future__ import annotations
 
 import functools
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 from ppc_engine.config import PlanConfig
 from ppc_engine.domain.masters import Masters
@@ -118,8 +118,10 @@ def decode(
         order = order_by_key[key]
         ops_of[key] = masters.routings[order.item_code].operations
         idx_of[key] = 0
-        ready_of[key] = config.plan_start
-        prev_end_of[key] = config.plan_start
+        # A held order ("customer wants it later") starts its clock at 00:00 of its
+        # start-from date: every placement path reads ready_of, so nothing of it is
+        # made before then. No date (or one already past) = the plan start.
+        ready_of[key] = prev_end_of[key] = _order_start(order, config)
 
     # What each machine is already committed to, as (start, end) spans of whole
     # operations, kept sorted. Until 2026-09-22 this was ONE "free from" datetime per
@@ -842,6 +844,17 @@ def _lay_frozen(machine, earliest, dur_min, order, op, op_qty, staffing, masters
                         preferred_for=_pref)
 
 
+def _order_start(order, config):
+    """When an order's first operation may start at the earliest: the plan start, or
+    00:00 of its start-from date when that is later ("customer wants it later",
+    2026-11-29). The one definition, read by the main loop's init and by the frozen
+    pre-placement's resumed-part gate."""
+    sf = getattr(order, "start_from", None)
+    if sf is None:
+        return config.plan_start
+    return max(config.plan_start, datetime.combine(sf, time.min))
+
+
 def _ready_after(order, just, nxt, start, paced_end, config, *,
                  qty=None, setup_min=None):
     """When the NEXT operation of an order may start, given the one just placed.
@@ -987,7 +1000,7 @@ def _preplace_frozen(frozen, order_by_key, ops_of, idx_of, ready_of, prev_end_of
             if qty <= 0 or dur <= 0:
                 continue        # nothing past the blocker yet: the main loop runs it whole
             dur += setup
-            gate = resume_ready.get(key, config.plan_start)
+            gate = resume_ready.get(key, _order_start(order, config))
             laid = _lay_pinned(machine, gate, dur, order, op, qty, fo.operator,
                                machine_spans, staffing, masters, config)
             if laid is None:

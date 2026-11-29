@@ -584,6 +584,14 @@ def _report_for_book(masters, so_lines, absences=None, config=None, schedule=Non
             rows.extend(_ne2.routing_order_violations(schedule, masters))
         except Exception:  # noqa: BLE001 — a self-check must never break the report
             pass
+        # And that a held order ("customer wants it later") has nothing made before
+        # its start-from date. See new_engine.start_from_violations.
+        if batches:
+            try:
+                from engine import new_engine as _ne4
+                rows.extend(_ne4.start_from_violations(schedule, batches))
+            except Exception:  # noqa: BLE001 — a self-check must never break the report
+                pass
         # And that the plan actually MAKES what the book still owes. A step given
         # fewer pieces than its batch owes is invisible everywhere else — every other
         # step of the same order still shows the full quantity (live 2026-08-11: a
