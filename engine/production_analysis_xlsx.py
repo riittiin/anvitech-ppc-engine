@@ -145,7 +145,8 @@ def _line(sh, k, row, shift, a, b, default_setup):
                   sh.col("Actual OK Qty"), sh.col("Rejected qty"))
     w = sh.col("Working minutes in shift (after break)")
     std, act = sh.col("Std. setting time in Min"), sh.col("Actual setting time in Min")
-    taken_out = [sh.col(c) for c in ("No power (in Min)", "Machine Breakdown (in Min)",
+    taken_out = [sh.col(c) for c in ("No power (in Min)", "No operator (in Min)",
+                                     "Machine Breakdown (in Min)",
                                      "Tool problem (in Min)", "No Load (in Min)",
                                      "Other work done (in Min)")]
     v = sh.col("Total Actual Qty")
@@ -281,12 +282,12 @@ HOW_ROWS = (
      "happened). Blank standard = the default 90. No actual setting typed (the job ran on in "
      "continuation) = 0. Faster or slower than standard, the operator earns the standard."),
     ("Each line: Downtime taken out",
-     "= No power + Machine breakdown + Tool problem + No load + Other work done. Time he "
+     "= No power + No operator + Machine breakdown + Tool problem + No load + Other work "
+     "done. Time he "
      "could not spend on his own work, so these minutes are taken out of the time he is "
      "judged on. They are never added to what he earned."),
     ("Not credited",
-     "No operator (his mistake) and any actual setting time beyond the standard. They count "
-     "against the operator."),
+     "Any actual setting time beyond the standard. It counts against the operator."),
     ("Each line: Standard minutes earned",
      "= Total Actual Qty x Cycle time. The minutes the pieces should take at standard pace."),
     ("Each line: Operator minutes earned",

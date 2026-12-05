@@ -22,25 +22,27 @@ against the operator's production pace.
     X  Operator efficiency    = (V x G + setting credit) / (H − downtime taken out)
 
 OPERATOR EFFICIENCY (owner, 2026-10-06 for setting; 2026-11-29 for downtime and,
-later the same day, other work done):
+later the same day, other work done; 2026-12-05 for no operator):
 
     setting credit       the STANDARD setting time, on a line where an actual
                          setting time was typed (a setup really happened; a job
                          run on in continuation gets none). Faster or slower
                          than standard, he earns the standard. A blank standard
                          counts as the default (90 min). Added to what he earned.
-    downtime taken out   No power + Machine breakdown + Tool problem + No load +
-                         Other work done: not his mistake, or work away from his
-                         machine for the company, so the minutes
+    downtime taken out   No power + No operator + Machine breakdown + Tool problem
+                         + No load + Other work done: time he could not spend
+                         on his own work, so the minutes
                          are TAKEN OUT of the time he is judged on, never added
                          to what he earned (owner, 2026-11-29: downtime must not
                          count as efficiency). Until then they were credited
                          as earned minutes, which let a long breakdown push a
                          slow shift's figure up. Other work done was briefly
                          credited as earned minutes (morning of 2026-11-29); the
-                         owner moved it into downtime the same day.
-    not credited         No operator (his mistake) and the actual setting time
-                         beyond the standard: both count against him
+                         owner moved it into downtime the same day. No operator
+                         joined downtime on 2026-12-05 (owner); until then it
+                         counted against him.
+    not credited         the actual setting time beyond the standard: it counts
+                         against him
 
 Overall productivity stays the real output of the shift, no credits, so the
 two figures say different things: efficiency judges the operator, productivity
@@ -91,10 +93,10 @@ REPORT_START = date(2026, 10, 3)
 DEFAULT_STD_SETUP_MIN = 90.0
 
 # Downtime: these minutes are TAKEN OUT of the time he is judged on (owner,
-# 2026-11-29). Other work done is downtime too (owner, same day). No operator is
-# deliberately absent: it is his mistake and counts against him.
-DOWNTIME_OUT_FIELDS = ("no_power_min", "machine_breakdown_min", "tool_problem_min",
-                       "no_load_min", "other_work_min")
+# 2026-11-29). Other work done is downtime too (owner, same day), and so is No
+# operator (owner, 2026-12-05).
+DOWNTIME_OUT_FIELDS = ("no_power_min", "no_operator_min", "machine_breakdown_min",
+                       "tool_problem_min", "no_load_min", "other_work_min")
 
 # Sheet1 row-6 headers, in sheet order (B..S, then U..X). Column T (Rate) is left
 # out on the owner's instruction. These are the contract for the preview table
@@ -185,8 +187,9 @@ def setting_credit(a, default=DEFAULT_STD_SETUP_MIN):
 
 
 def downtime_out(a):
-    """Minutes lost that are not the operator's mistake, TAKEN OUT of the time
-    he is judged on: No power + Machine breakdown + Tool problem + No load."""
+    """Minutes he could not spend on his own work, TAKEN OUT of the time he is
+    judged on: No power + No operator + Machine breakdown + Tool problem +
+    No load + Other work done."""
     return sum(getattr(a, f, 0.0) or 0.0 for f in DOWNTIME_OUT_FIELDS)
 
 

@@ -1,18 +1,17 @@
 """Production analysis report (2026-10-03): the owner's "Format Production
 analysis" sheet, columns B..S + U..X, computed from Daily Entry punches.
 
-Formulas (Sheet1, with the owner's 2026-10-06 setting rule and his 2026-11-29
-downtime rule):
+Formulas (Sheet1, with the owner's 2026-10-06 setting rule, his 2026-11-29
+downtime rule and his 2026-12-05 no-operator rule):
     U Planned qty          = H / G
     V Total actual qty     = I + J
     W Overall productivity = V x G / H
     X Operator efficiency  = (V x G + setting credit) / (H - downtime out)
       setting credit = the standard setting time where an actual one was typed
                        (blank standard = 90), else 0
-      downtime out   = no power + breakdown + tool problem + no load + other work
-                       done (owner, 2026-11-29, later the same day): taken OUT of
-                       the time he is judged on, never credited as work
-      No operator is NOT credited.
+      downtime out   = no power + no operator + breakdown + tool problem + no load
+                       + other work done (no operator joined on 2026-12-05):
+                       taken OUT of the time he is judged on, never credited as work
 """
 from datetime import date
 import io
@@ -51,29 +50,28 @@ def test_setting_credit_is_the_standard_only_when_a_setup_was_typed():
     assert pa.setting_credit(_set(120, std=45)) == 45    # a typed standard wins
 
 
-def test_downtime_out_is_five_kinds_including_other_work():
-    """Owner, 2026-11-29: no power, breakdown, tool problem and no load come OUT
-    of his time; other work done is work for the company, credited; no operator
-    is neither (it is his)."""
+def test_downtime_out_is_all_six_kinds_including_no_operator():
+    """Owner: no power, breakdown, tool problem, no load, other work done
+    (2026-11-29) and no operator (2026-12-05) all come OUT of his time."""
     a = _set(0, no_power_min=10, no_operator_min=20, machine_breakdown_min=30,
              tool_problem_min=40, no_load_min=50, other_work_min=60)
-    assert pa.downtime_out(a) == 10 + 30 + 40 + 50 + 60          # no operator left out
+    assert pa.downtime_out(a) == 10 + 20 + 30 + 40 + 50 + 60
 
 
 def test_the_owners_worked_example():
     """630 available, 100 pcs x 4 min, standard setting 90 typed as 120 actual,
-    no power 30, no operator 20: earned 400 + 90 = 490, judged on 630 - 30 = 600
-    -> 81.7%; productivity 400 / 630 = 63.5%."""
+    no power 30, no operator 20: earned 400 + 90 = 490, judged on 630 - 30 - 20 =
+    580 -> 84.5%; productivity 400 / 630 = 63.5%."""
     a = _line("A", 100, 4.0, mins=630, setup=120, std_setup_min=90,
               no_power_min=30, no_operator_min=20)
     (row,) = pa.shift_rows([a], None, 2026, 10, WORKING)
     assert row["Setting credit in Min"] == 90
-    assert row["Downtime taken out in Min"] == 30
-    assert row["Minutes judged on"] == 600
+    assert row["Downtime taken out in Min"] == 50
+    assert row["Minutes judged on"] == 580
     assert row["No operator (in Min)"] == 20
     assert row["Standard minutes earned"] == 400
     assert row["Operator minutes earned"] == 490
-    assert row["Operator efficiency"] == pytest.approx(490 / 600 * 100, abs=0.05)
+    assert row["Operator efficiency"] == pytest.approx(490 / 580 * 100, abs=0.05)
     assert row["Overall Productivity"] == pytest.approx(63.5, abs=0.05)
 
 
@@ -397,16 +395,15 @@ def test_the_agreed_example():
     assert row["Operator efficiency"] == pytest.approx(98.3, abs=0.05)
 
 
-def test_each_downtime_kind_comes_out_other_work_included():
+def test_each_downtime_kind_comes_out_no_operator_included():
     base = pa.shift_rows([_line("A", 50, 6.0, mins=600)], None, 2026, 10)[0]
     assert base["Operator efficiency"] == 50.0                     # 300 / 600
-    for f in ("no_power_min", "machine_breakdown_min", "tool_problem_min", "no_load_min",
-              "other_work_min"):
+    for f in ("no_power_min", "no_operator_min", "machine_breakdown_min", "tool_problem_min",
+              "no_load_min", "other_work_min"):
         (r,) = pa.shift_rows([_line("A", 50, 6.0, mins=600, **{f: 100})], None, 2026, 10)
         assert r["Operator efficiency"] == 60.0, f                 # 300 / 500
         assert r["Operator minutes earned"] == 300, f
-    (r,) = pa.shift_rows([_line("A", 50, 6.0, mins=600, no_operator_min=100)], None, 2026, 10)
-    assert r["Operator efficiency"] == 50.0                        # his: neither
+        assert r["Overall Productivity"] == 50.0, f                # 300 / 600: no credit
 
 
 def test_a_shift_lost_entirely_to_downtime_has_no_figure_and_leaves_the_month():
