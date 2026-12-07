@@ -59,9 +59,9 @@ FORMAT_COLUMNS = (
 )
 FIRST_ROW_MINUTES = "Shift minutes (first row of shift)"
 WORK_COLUMNS = (
-    "Working minutes in shift (after break)", "Setting credit in Min",
+    "Working minutes in shift (after break)", "Setting time taken out in Min",
     "Downtime taken out in Min",
-    "Standard minutes earned", "Operator minutes earned",
+    "Standard minutes earned",
     "Shift minutes available", "Shift minutes judged on", FIRST_ROW_MINUTES, "Counted in the month", "Note",
 )
 DETAIL_COLUMNS = FORMAT_COLUMNS + WORK_COLUMNS
@@ -150,7 +150,6 @@ def _line(sh, k, row, shift, a, b, default_setup):
                                      "Tool problem (in Min)", "No Load (in Min)",
                                      "Other work done (in Min)")]
     v = sh.col("Total Actual Qty")
-    cr, ea = sh.col("Setting credit in Min"), sh.col("Standard minutes earned")
     for name in pa.INPUT_COLUMNS:
         sh.put(k, name, row[name])
     # Minutes available never count past the shift's working minutes (the meal
@@ -159,15 +158,13 @@ def _line(sh, k, row, shift, a, b, default_setup):
     sh.put(k, "Planned qty", row["Planned qty"],
            f'=IF(AND(ISNUMBER({g}{n}),{g}{n}>0),{mins}/{g}{n},"-")')
     sh.put(k, "Total Actual Qty", row["Total Actual Qty"], f"={i}{n}+{j}{n}")
-    # A setup was typed: credit the standard (the default when it is blank).
-    sh.put(k, "Setting credit in Min", row["Setting credit in Min"],
+    # A setup was typed: take the standard out (the default when it is blank).
+    sh.put(k, "Setting time taken out in Min", row["Setting time taken out in Min"],
            f"=IF(N({act}{n})>0,IF(N({std}{n})>0,{std}{n},{default_setup:g}),0)")
     sh.put(k, "Downtime taken out in Min", row["Downtime taken out in Min"],
            "=" + "+".join(f"N({c}{n})" for c in taken_out))
     sh.put(k, "Standard minutes earned", row["Standard minutes earned"],
            f'=IF(ISNUMBER({g}{n}),{v}{n}*{g}{n},"-")')
-    sh.put(k, "Operator minutes earned", row["Operator minutes earned"],
-           f'=IF(ISNUMBER({ea}{n}),{ea}{n}+{cr}{n},"-")')
 
     # The shift's figures, the same on every row of the shift.
     blk = lambda name: sh.rng(name, a, b, absolute=True, other=False)
@@ -178,9 +175,11 @@ def _line(sh, k, row, shift, a, b, default_setup):
     sh.put(k, "Shift minutes available", shift["Minutes available in shift"] or 0,
            f"=IF(ISNUMBER({w}{n}),MIN(MAX({blk('Minutes available in shift')}),{w}{n}),"
            f"MAX({blk('Minutes available in shift')}))")
-    # Downtime that is not his mistake comes out of the time he is judged on.
+    # Downtime that is not his mistake, and the standard setting time, come out
+    # of the time he is judged on.
     sh.put(k, "Shift minutes judged on", shift["Minutes judged on"] or 0,
-           f"={sm}-SUM({blk('Downtime taken out in Min')})")
+           f"={sm}-SUM({blk('Downtime taken out in Min')})"
+           f"-SUM({blk('Setting time taken out in Min')})")
     if k == a:
         sh.put(k, FIRST_ROW_MINUTES, shift["Minutes available in shift"] or 0, f"={sm}")
     else:
@@ -191,7 +190,7 @@ def _line(sh, k, row, shift, a, b, default_setup):
     sh.put(k, "Overall Productivity", shift["Overall Productivity"],
            f'=IF({ok}="Yes",SUM({blk("Standard minutes earned")})/{sm},"-")')
     sh.put(k, "Operator efficiency", shift["Operator efficiency"],
-           f'=IF({ok}="Yes",SUM({blk("Operator minutes earned")})/{jd},"-")')
+           f'=IF({ok}="Yes",SUM({blk("Standard minutes earned")})/{jd},"-")')
     sh.put(k, "Note", shift["Note"])
 
 
@@ -245,21 +244,21 @@ def _month(sh, rows, detail_sh, n_rows):
                f"=COUNTIFS({s('Operator')},{op},{first},{yes})")
         sh.put(k, "Minutes available in shift", row["Minutes available in shift"] or 0,
                f"=SUMIFS({s(FIRST_ROW_MINUTES)},{s('Operator')},{op},{yes})")
-        for name in ("Actual setting time in Min", "Setting credit in Min",
+        for name in ("Actual setting time in Min", "Setting time taken out in Min",
                      "Downtime taken out in Min",
                      "No operator (in Min)",
-                     "Standard minutes earned", "Operator minutes earned"):
+                     "Standard minutes earned"):
             sh.put(k, name, row[name] or 0, f"=SUMIFS({s(name)},{s('Operator')},{op},{yes})")
         sh.put(k, "Total Actual Qty", row["Total Actual Qty"],
                f"=SUMIFS({s('Total Actual Qty')},{s('Operator')},{op})")
         n, hm = c("Shifts counted"), c("Minutes available in shift")
         jm = c("Minutes judged on")
         sh.put(k, "Minutes judged on", row["Minutes judged on"] or 0,
-               f"={hm}-{c('Downtime taken out in Min')}")
+               f"={hm}-{c('Downtime taken out in Min')}-{c('Setting time taken out in Min')}")
         sh.put(k, "Overall Productivity", row["Overall Productivity"],
                f'=IF({n}>0,{c("Standard minutes earned")}/{hm},"-")')
         sh.put(k, "Operator efficiency", row["Operator efficiency"],
-               f'=IF({n}>0,{c("Operator minutes earned")}/{jm},"-")')
+               f'=IF({n}>0,{c("Standard minutes earned")}/{jm},"-")')
     sh.ws.freeze_panes(HEADER_ROW + 1, FIRST_COL + 1)
     sh.width((("Operator", 18), ("Note", 30)))
     return sh
@@ -277,21 +276,19 @@ HOW_ROWS = (
      "shift, so every row of one shift shows the same percentage. A per-line percentage "
      "would be misleading: the floor types the whole shift's minutes on every line."),
     ("Each line: Total Actual Qty", "= Actual OK Qty + Rejected qty"),
-    ("Each line: Setting credit",
+    ("Each line: Setting time taken out",
      "= the Standard setting time, on a line where an Actual setting time was typed (a setup "
      "happened). Blank standard = the default 90. No actual setting typed (the job ran on in "
-     "continuation) = 0. Faster or slower than standard, the operator earns the standard."),
+     "continuation) = 0. Taken out of the time he is judged on, like downtime."),
     ("Each line: Downtime taken out",
      "= No power + No operator + Machine breakdown + Tool problem + No load + Other work "
      "done. Time he "
      "could not spend on his own work, so these minutes are taken out of the time he is "
      "judged on. They are never added to what he earned."),
-    ("Not credited",
+    ("Not taken out",
      "Any actual setting time beyond the standard. It counts against the operator."),
     ("Each line: Standard minutes earned",
      "= Total Actual Qty x Cycle time. The minutes the pieces should take at standard pace."),
-    ("Each line: Operator minutes earned",
-     "= Standard minutes earned + Setting credit"),
     ("Working minutes in shift (after break)",
      "1st shift 08:00-19:00 = 660 minutes less the 13:00-13:30 lunch = 630. 2nd shift "
      "19:00-05:00 = 600 minutes less the 22:00-22:30 dinner = 570. Nobody works in a break."),
@@ -306,21 +303,22 @@ HOW_ROWS = (
      "The Shift minutes available again, on the first row of each shift only, so the month "
      "sheet adds each shift's minutes once."),
     ("Shift minutes judged on",
-     "= Shift minutes available - the shift's Downtime taken out, added up over its rows. "
-     "The time the operator could actually work."),
+     "= Shift minutes available - the shift's Downtime taken out - the shift's Setting time "
+     "taken out, each added up over its rows. The time the operator could actually work."),
     ("Counted in the month",
      "Yes when every line of the shift has a cycle time, minutes available were typed, and "
-     "downtime does not take up the whole shift. "
+     "downtime and setting time do not take up the whole shift. "
      "A No shift has no percentage and is left out of the month."),
     ("Operator efficiency (shift)",
-     "= the shift's Operator minutes earned added up over its rows / Shift minutes judged on"),
+     "= the shift's Standard minutes earned added up over its rows / Shift minutes judged on"),
     ("Overall Productivity (shift)",
      "= the shift's Standard minutes earned added up over its rows / Shift minutes available. "
      "The real output of the shift, no credits."),
     ("Operator efficiency (month)",
-     "= the counted shifts' Operator minutes earned added up, divided by their Minutes "
+     "= the counted shifts' Standard minutes earned added up, divided by their Minutes "
      "judged on (Shift minutes available added up, each shift once from its first row, "
-     "less their Downtime taken out). Percentages are never averaged."),
+     "less their Downtime taken out and Setting time taken out). Percentages are never "
+     "averaged."),
     ("Overall productivity (month)",
      "= the counted shifts' Standard minutes earned added up / their Shift minutes available "
      "added up"),

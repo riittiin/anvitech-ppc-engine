@@ -2,13 +2,15 @@
 analysis" sheet, columns B..S + U..X, computed from Daily Entry punches.
 
 Formulas (Sheet1, with the owner's 2026-10-06 setting rule, his 2026-11-29
-downtime rule and his 2026-12-05 no-operator rule):
+downtime rule, his 2026-12-05 no-operator rule and his 2026-12-07 rule moving
+setting time out of what he earned and into the time he is judged on):
     U Planned qty          = H / G
     V Total actual qty     = I + J
     W Overall productivity = V x G / H
-    X Operator efficiency  = (V x G + setting credit) / (H - downtime out)
-      setting credit = the standard setting time where an actual one was typed
-                       (blank standard = 90), else 0
+    X Operator efficiency  = (V x G) / (H - downtime out - setting out)
+      setting out    = the standard setting time where an actual one was typed
+                       (blank standard = 90), else 0: taken OUT of the time he is
+                       judged on, never credited as work
       downtime out   = no power + no operator + breakdown + tool problem + no load
                        + other work done (no operator joined on 2026-12-05):
                        taken OUT of the time he is judged on, never credited as work
@@ -24,12 +26,12 @@ from engine.models import Actual
 
 # --- the formulas ---------------------------------------------------------- #
 def test_the_four_columns_follow_the_sheet():
-    # G=5, H=330, I=40 OK, J=2 rejected, 90 setting credit, 30 downtime.
+    # G=5, H=330, I=40 OK, J=2 rejected, 90 setting out, 30 downtime.
     planned, total, prod, eff = pa.metrics(5, 330, 40, 2, 90, 30)
     assert planned == pytest.approx(66)                 # 330 / 5
     assert total == 42                                  # 40 + 2
     assert prod == pytest.approx(42 / 66)               # V / U = V x G / H
-    assert eff == pytest.approx((42 * 5 + 90) / (330 - 30))
+    assert eff == pytest.approx(42 * 5 / (330 - 30 - 90))
 
 
 def _set(actual, std=90.0, **kw):
@@ -38,16 +40,16 @@ def _set(actual, std=90.0, **kw):
                   actual_setup_min=actual, **kw)
 
 
-def test_setting_credit_is_the_standard_only_when_a_setup_was_typed():
-    """Owner, 2026-10-06: a setup typed earns the STANDARD, slower or faster; a
-    job run on in continuation (no actual typed) earns none; a blank standard
-    earns the default 90."""
-    assert pa.setting_credit(_set(120)) == 90            # slower: the extra 30 is his
-    assert pa.setting_credit(_set(60)) == 90             # faster: still the standard
-    assert pa.setting_credit(_set(0)) == 0               # continuation: no setup typed
-    assert pa.setting_credit(_set(120, std=0)) == 90     # blank standard: the default
-    assert pa.setting_credit(_set(120, std=0), default=75) == 75
-    assert pa.setting_credit(_set(120, std=45)) == 45    # a typed standard wins
+def test_setting_out_is_the_standard_only_when_a_setup_was_typed():
+    """Owner, 2026-10-06: a setup typed takes the STANDARD out, slower or faster;
+    a job run on in continuation (no actual typed) takes none out; a blank
+    standard takes the default 90 out."""
+    assert pa.setting_out(_set(120)) == 90            # slower: the extra 30 is his
+    assert pa.setting_out(_set(60)) == 90             # faster: still the standard
+    assert pa.setting_out(_set(0)) == 0               # continuation: no setup typed
+    assert pa.setting_out(_set(120, std=0)) == 90     # blank standard: the default
+    assert pa.setting_out(_set(120, std=0), default=75) == 75
+    assert pa.setting_out(_set(120, std=45)) == 45    # a typed standard wins
 
 
 def test_downtime_out_is_all_six_kinds_including_no_operator():
@@ -60,18 +62,20 @@ def test_downtime_out_is_all_six_kinds_including_no_operator():
 
 def test_the_owners_worked_example():
     """630 available, 100 pcs x 4 min, standard setting 90 typed as 120 actual,
-    no power 30, no operator 20: earned 400 + 90 = 490, judged on 630 - 30 - 20 =
-    580 -> 84.5%; productivity 400 / 630 = 63.5%."""
+    no power 30, no operator 20: earned 400, judged on 630 - 30 - 20 - 90 = 490
+    -> 81.6% (owner, 2026-12-07: setting comes out of his time, no longer added
+    to what he earned, which read (400 + 90) / 580 = 84.5%); productivity
+    400 / 630 = 63.5%."""
     a = _line("A", 100, 4.0, mins=630, setup=120, std_setup_min=90,
               no_power_min=30, no_operator_min=20)
     (row,) = pa.shift_rows([a], None, 2026, 10, WORKING)
-    assert row["Setting credit in Min"] == 90
+    assert row["Setting time taken out in Min"] == 90
     assert row["Downtime taken out in Min"] == 50
-    assert row["Minutes judged on"] == 580
+    assert row["Minutes judged on"] == 490
     assert row["No operator (in Min)"] == 20
     assert row["Standard minutes earned"] == 400
-    assert row["Operator minutes earned"] == 490
-    assert row["Operator efficiency"] == pytest.approx(490 / 580 * 100, abs=0.05)
+    assert "Operator minutes earned" not in row
+    assert row["Operator efficiency"] == pytest.approx(400 / 490 * 100, abs=0.05)
     assert row["Overall Productivity"] == pytest.approx(63.5, abs=0.05)
 
 
@@ -106,10 +110,10 @@ def test_new_fields_round_trip_and_legacy_rows_default():
 
 def test_report_columns_match_the_sheet_order():
     assert pa.REPORT_COLUMNS[0] == "Date" and pa.REPORT_COLUMNS[1] == "Machine"
-    assert pa.REPORT_COLUMNS[-6:] == ("Planned qty", "Total Actual Qty",
-                                      "Setting credit in Min",
+    assert pa.REPORT_COLUMNS[-5:] == ("Planned qty", "Total Actual Qty",
+                                      "Setting time taken out in Min",
                                       "Downtime taken out in Min",
-                                      "Standard minutes earned", "Operator minutes earned")
+                                      "Standard minutes earned")
     assert "Rate" not in pa.REPORT_COLUMNS
     # Per-line percentages are misleading (owner, 2026-10-04): never on an entry row.
     assert "Operator efficiency" not in pa.REPORT_COLUMNS
@@ -141,9 +145,9 @@ def test_a_full_shift_on_three_items_is_one_hundred_percent_not_three_small_ones
     assert row["Entries"] == 3
     assert row["Minutes available in shift"] == 660       # counted ONCE, not 3 x 660
     assert row["Actual setting time in Min"] == 360
-    assert row["Setting credit in Min"] == 360
+    assert row["Setting time taken out in Min"] == 360
     assert row["Standard minutes earned"] == 300
-    assert row["Operator minutes earned"] == 660
+    assert row["Minutes judged on"] == 300                 # 660 - 360 setting
     assert row["Operator efficiency"] == 100.0
     assert row["Overall Productivity"] == pytest.approx(300 / 660 * 100, abs=0.05)
 
@@ -166,17 +170,18 @@ def test_shifts_are_split_by_day_shift_and_operator():
 
 def test_the_month_adds_minutes_and_never_averages_percentages():
     """Shift 1: 600 earned in 600 minutes (100%). Shift 2, a half shift of 300
-    minutes: 60 earned + 90 standard setting = 150 (50%; the setup took 300).
-    Averaging the percentages gives 75%; the month is 750 / 900 = 83.3%."""
+    minutes: 60 earned, judged on 300 - 90 standard setting = 210 (28.6%; the
+    setup took 300). Averaging the percentages gives 64.3%; the month is
+    660 / 810 = 81.5%."""
     acts = [_line("A", 100, 6.0, mins=600, day=5),                          # 600 / 600
             _line("A", 10, 6.0, mins=300, setup=300, std_setup_min=90, day=6)]  # 150 / 300
     (row,) = pa.operator_month_rows(acts, None, 2026, 10)
     assert row["Shifts worked"] == 2 and row["Shifts counted"] == 2
     assert row["Minutes available in shift"] == 900
     assert row["Standard minutes earned"] == 660
-    assert row["Operator minutes earned"] == 750
-    # 750 / 900 = 83.3%; averaging 100% and 50% would give 75%.
-    assert row["Operator efficiency"] == pytest.approx(750 / 900 * 100, abs=0.05)
+    assert row["Minutes judged on"] == 810
+    # 660 / 810 = 81.5%; averaging 100% and 28.6% would give 64.3%.
+    assert row["Operator efficiency"] == pytest.approx(660 / 810 * 100, abs=0.05)
     assert row["Overall Productivity"] == pytest.approx(660 / 900 * 100, abs=0.05)
 
 
@@ -326,7 +331,7 @@ def test_monthly_report_json_and_excel():
     assert shift["Standard minutes earned"] == 60            # (12 + 8) x 3
     assert shift["Downtime taken out in Min"] == 30          # the 30 min no power
     assert shift["Minutes judged on"] == 300                 # 330 - 30
-    assert shift["Operator minutes earned"] == 60            # downtime is not earned
+    assert "Operator minutes earned" not in shift            # downtime is not earned
     assert shift["Operator efficiency"] == pytest.approx(60 / 300 * 100, abs=0.05)
     (op,) = body["operators"]["rows"]
     assert op["Operator"] == "Operator One"
@@ -376,7 +381,7 @@ def test_downtime_never_raises_efficiency():
     would have read (300 + 315) / 630 = 97.6%."""
     a = _line("A", 50, 6.0, mins=630, no_power_min=315)
     (row,) = pa.shift_rows([a], None, 2026, 10, WORKING)
-    assert row["Operator minutes earned"] == 300
+    assert row["Standard minutes earned"] == 300
     assert row["Minutes judged on"] == 315
     assert row["Operator efficiency"] == pytest.approx(300 / 315 * 100, abs=0.05)
     assert row["Overall Productivity"] == pytest.approx(300 / 630 * 100, abs=0.05)
@@ -385,14 +390,15 @@ def test_downtime_never_raises_efficiency():
 def test_the_agreed_example():
     """Owner's agreed example: 480 earned, one setup (standard 90), 30 min
     breakdown, 20 min other work, 630 shift. Other work done is downtime (owner,
-    2026-11-29): (480 + 90) / (630 - 30 - 20) = 570 / 580 = 98.3%."""
+    2026-11-29) and setting comes out of his time (owner, 2026-12-07):
+    480 / (630 - 30 - 20 - 90) = 480 / 490 = 98.0%."""
     lines = [_line("A", 40, 6.0, mins=630, setup=100, std_setup_min=90),
              _line("B", 30, 8.0, mins=630, machine_breakdown_min=30, other_work_min=20)]
     (row,) = pa.shift_rows(lines, None, 2026, 10, WORKING)
     assert row["Downtime taken out in Min"] == 50
-    assert row["Operator minutes earned"] == 570
-    assert row["Minutes judged on"] == 580
-    assert row["Operator efficiency"] == pytest.approx(98.3, abs=0.05)
+    assert row["Standard minutes earned"] == 480
+    assert row["Minutes judged on"] == 490
+    assert row["Operator efficiency"] == pytest.approx(480 / 490 * 100, abs=0.05)
 
 
 def test_each_downtime_kind_comes_out_no_operator_included():
@@ -402,7 +408,7 @@ def test_each_downtime_kind_comes_out_no_operator_included():
               "no_load_min", "other_work_min"):
         (r,) = pa.shift_rows([_line("A", 50, 6.0, mins=600, **{f: 100})], None, 2026, 10)
         assert r["Operator efficiency"] == 60.0, f                 # 300 / 500
-        assert r["Operator minutes earned"] == 300, f
+        assert r["Standard minutes earned"] == 300, f
         assert r["Overall Productivity"] == 50.0, f                # 300 / 600: no credit
 
 
@@ -411,7 +417,7 @@ def test_a_shift_lost_entirely_to_downtime_has_no_figure_and_leaves_the_month():
             _line("A", 0, 6.0, mins=600, day=6, machine_breakdown_min=600)]
     day2 = next(r for r in pa.shift_rows(acts, None, 2026, 10) if r["Date"] == "06-10-2026")
     assert day2["Operator efficiency"] is None and day2["Counted in the month"] == "No"
-    assert "takes up the whole shift" in day2["Note"]
+    assert "take up the whole shift" in day2["Note"]
     (month,) = pa.operator_month_rows(acts, None, 2026, 10)
     assert month["Shifts counted"] == 1 and month["Operator efficiency"] == 100.0
 
@@ -482,9 +488,9 @@ DETAIL_HEADERS = [
     "No operator (in Min)", "Machine Breakdown (in Min)", "Tool problem (in Min)",
     "Other work done (in Min)", "No Load (in Min)", "Remarks", "Planned qty",
     "Total Actual Qty", "Overall Productivity", "Operator efficiency",
-    "Working minutes in shift (after break)", "Setting credit in Min",
+    "Working minutes in shift (after break)", "Setting time taken out in Min",
     "Downtime taken out in Min",
-    "Standard minutes earned", "Operator minutes earned",
+    "Standard minutes earned",
     "Shift minutes available", "Shift minutes judged on", "Shift minutes (first row of shift)",
     "Counted in the month", "Note",
 ]
@@ -612,9 +618,9 @@ def test_every_excel_formula_gives_the_value_the_preview_shows():
     multi-line shift, a second operator, and a shift left out for a missing
     cycle time."""
     from engine import production_analysis_xlsx as pax
-    # Setting credits of every kind: a typed standard (A, slower than it), a blank
+    # Setting time of every kind: a typed standard (A, slower than it), a blank
     # standard (B, the default 90), a faster setup (C); no operator and other work
-    # on the same lines, so the credited / not-credited split is checked too.
+    # on the same lines, so setting and downtime come out together.
     tables = _tables(_mixed_month())
     assert any(r["Minutes entered"] == 660 and r["Minutes available in shift"] == 630
                for r in tables["shifts"]["rows"])                     # the cap is exercised
@@ -704,3 +710,30 @@ def test_a_step_no_longer_in_the_master_falls_back_to_the_saved_value():
     for master in (_master(item="OTHER"), _master(process="RENAMED STEP"),
                    _master(ct=None)):
         assert pa.report_row(a, master, WORKING)["Cycle time in Min"] == 54
+
+
+# --- setting time comes out of his time, never into his earnings (owner, 2026-12-07) --- #
+def test_setting_time_is_taken_out_of_the_time_judged_on_never_earned():
+    """One setup (standard 90), 400 earned, 630 shift, no downtime: judged on
+    630 - 90 = 540 -> 74.1%. Crediting it as earned would read (400 + 90) / 630
+    = 77.8%. At 100% the two agree: 540 earned / 540 = 100%."""
+    (row,) = pa.shift_rows([_line("A", 100, 4.0, mins=630, setup=60, std_setup_min=90)],
+                           None, 2026, 10, WORKING)
+    assert row["Standard minutes earned"] == 400
+    assert row["Minutes judged on"] == 540
+    assert row["Operator efficiency"] == pytest.approx(400 / 540 * 100, abs=0.05)
+    assert row["Overall Productivity"] == pytest.approx(400 / 630 * 100, abs=0.05)
+    (full,) = pa.shift_rows([_line("A", 135, 4.0, mins=630, setup=90, std_setup_min=90)],
+                            None, 2026, 10, WORKING)
+    assert full["Operator efficiency"] == 100.0
+    # No setup typed (continuation): nothing comes out.
+    (cont,) = pa.shift_rows([_line("A", 100, 4.0, mins=630, std_setup_min=90)],
+                            None, 2026, 10, WORKING)
+    assert cont["Minutes judged on"] == 630
+
+
+def test_a_shift_taken_up_by_setting_and_downtime_has_no_figure():
+    a = _line("A", 0, 6.0, mins=630, setup=90, std_setup_min=90, machine_breakdown_min=540)
+    (row,) = pa.shift_rows([a], None, 2026, 10, WORKING)
+    assert row["Operator efficiency"] is None and row["Counted in the month"] == "No"
+    assert "setting time" in row["Note"]

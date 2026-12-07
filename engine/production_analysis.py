@@ -19,16 +19,20 @@ against the operator's production pace.
     U  Planned qty            = H / G
     V  Total actual qty       = I + J
     W  Overall productivity   = (V x G) / H          the shift's real output
-    X  Operator efficiency    = (V x G + setting credit) / (H − downtime taken out)
+    X  Operator efficiency    = (V x G) / (H − downtime taken out − setting time taken out)
 
 OPERATOR EFFICIENCY (owner, 2026-10-06 for setting; 2026-11-29 for downtime and,
-later the same day, other work done; 2026-12-05 for no operator):
+later the same day, other work done; 2026-12-05 for no operator; 2026-12-07 for
+setting time moving from what he earned to the time he is judged on):
 
-    setting credit       the STANDARD setting time, on a line where an actual
+    setting time taken out
+                         the STANDARD setting time, on a line where an actual
                          setting time was typed (a setup really happened; a job
-                         run on in continuation gets none). Faster or slower
-                         than standard, he earns the standard. A blank standard
-                         counts as the default (90 min). Added to what he earned.
+                         run on in continuation gets none). A blank standard
+                         counts as the default (90 min). TAKEN OUT of the time he
+                         is judged on, like downtime (owner, 2026-12-07). Until
+                         then it was credited as earned minutes, which read lower
+                         below 100% and higher above it.
     downtime taken out   No power + No operator + Machine breakdown + Tool problem
                          + No load + Other work done: time he could not spend
                          on his own work, so the minutes
@@ -41,7 +45,7 @@ later the same day, other work done; 2026-12-05 for no operator):
                          owner moved it into downtime the same day. No operator
                          joined downtime on 2026-12-05 (owner); until then it
                          counted against him.
-    not credited         the actual setting time beyond the standard: it counts
+    not taken out        the actual setting time beyond the standard: it counts
                          against him
 
 Overall productivity stays the real output of the shift, no credits, so the
@@ -62,15 +66,15 @@ shift. Efficiency is therefore judged per OPERATOR per SHIFT per DAY, never per
 line:
 
     standard minutes earned = sum over the shift's lines of  V x G
-    operator minutes earned = standard minutes earned + setting credit (all lines)
     minutes available       = H, counted ONCE (never past the working minutes)
-    minutes judged on       = minutes available − downtime taken out (all lines)
-    operator efficiency     = operator minutes earned / minutes judged on
+    minutes judged on       = minutes available − downtime taken out
+                              − setting time taken out (all lines)
+    operator efficiency     = standard minutes earned / minutes judged on
     overall productivity    = standard minutes earned / minutes available
 
 The MONTH figure per operator sums those minutes over every shift and divides
 once; percentages are never averaged. A shift with a line that has no cycle
-time, with no minutes entered, or whose downtime takes up the whole shift
+time, with no minutes entered, or whose downtime and setting time take up the whole shift
 (nothing left to judge him on), has no figure ("-") and is left out of the
 month, with a note saying so, rather than counted as idle.
 
@@ -87,7 +91,7 @@ from .loaders import normalize_process_name
 # are never shown (owner, 2026-10-04: "start from the 3rd of October").
 REPORT_START = date(2026, 10, 3)
 
-# The standard setting time credited when a setup was typed but the standard was
+# The standard setting time taken out when a setup was typed but the standard was
 # left blank (owner, 2026-10-06: "the default, which is 90"). The API passes the
 # plan's own setup time, which is this same 90.
 DEFAULT_STD_SETUP_MIN = 90.0
@@ -113,27 +117,27 @@ INPUT_COLUMNS = (
 # Per-line results. Productivity and efficiency are deliberately NOT here: the
 # floor types the whole shift on every line, so a per-line percentage is
 # misleading (owner, 2026-10-04). They live on the shift and month tables.
-RESULT_COLUMNS = ("Planned qty", "Total Actual Qty", "Setting credit in Min",
+RESULT_COLUMNS = ("Planned qty", "Total Actual Qty", "Setting time taken out in Min",
                   "Downtime taken out in Min",
-                  "Standard minutes earned", "Operator minutes earned")
+                  "Standard minutes earned")
 REPORT_COLUMNS = INPUT_COLUMNS + RESULT_COLUMNS
 
 PCT_COLUMNS = ("Overall Productivity", "Operator efficiency")
 SHIFT_COLUMNS = (
     "Date", "Shift", "Operator", "Machines", "Items", "Entries",
     "Minutes entered", "Working minutes in shift (after break)",
-    "Minutes available in shift", "Actual setting time in Min", "Setting credit in Min",
+    "Minutes available in shift", "Actual setting time in Min", "Setting time taken out in Min",
     "Downtime taken out in Min", "Minutes judged on",
     "No operator (in Min)",
-    "Standard minutes earned", "Operator minutes earned", "Total Actual Qty",
+    "Standard minutes earned", "Total Actual Qty",
     "Counted in the month",
 ) + PCT_COLUMNS + ("Note", "Working")
 MONTH_COLUMNS = (
     "Operator", "Shifts worked", "Shifts counted",
-    "Minutes available in shift", "Actual setting time in Min", "Setting credit in Min",
+    "Minutes available in shift", "Actual setting time in Min", "Setting time taken out in Min",
     "Downtime taken out in Min", "Minutes judged on",
     "No operator (in Min)",
-    "Standard minutes earned", "Operator minutes earned", "Total Actual Qty",
+    "Standard minutes earned", "Total Actual Qty",
 ) + PCT_COLUMNS + ("Note", "Working")
 
 
@@ -159,27 +163,27 @@ def _ratio(num, den):
 
 
 def metrics(cycle_time, minutes_available, ok_qty, rejected_qty,
-            setting_credit, downtime_out=0.0):
+            setting_out=0.0, downtime_out=0.0):
     """The four orange columns for one punch: (planned, total_actual,
     productivity, efficiency). Productivity and efficiency are FRACTIONS
     (0.636 = 63.6%), as the sheet's cells are. Any of them may be None.
-    Efficiency = (V x G + setting credit) / (H − downtime out)."""
+    Efficiency = (V x G) / (H − downtime out − setting out)."""
     g = cycle_time if cycle_time and cycle_time > 0 else None
     h = minutes_available or 0.0
     total_actual = (ok_qty or 0.0) + (rejected_qty or 0.0)          # V = I + J
     planned = _ratio(h, g) if g else None                           # U = H / G
     productivity = _ratio(total_actual, planned)                    # W = V x G / H
-    earned = total_actual * g + (setting_credit or 0.0) if g else None
-    judged = h - (downtime_out or 0.0)
+    earned = total_actual * g if g else None
+    judged = h - (downtime_out or 0.0) - (setting_out or 0.0)
     efficiency = _ratio(earned, judged) if earned is not None else None  # X
     return planned, total_actual, productivity, efficiency
 
 
-def setting_credit(a, default=DEFAULT_STD_SETUP_MIN):
-    """The setting minutes credited to the operator for one line: the STANDARD
-    setting time when an actual setting time was typed (a setup happened), the
-    default when that standard is blank, and nothing when no setup was typed (the
-    job ran on in continuation)."""
+def setting_out(a, default=DEFAULT_STD_SETUP_MIN):
+    """The setting minutes TAKEN OUT of the time the operator is judged on for
+    one line: the STANDARD setting time when an actual setting time was typed (a
+    setup happened), the default when that standard is blank, and nothing when no
+    setup was typed (the job ran on in continuation)."""
     if not (a.actual_setup_min or 0.0) > 0:
         return 0.0
     std = getattr(a, "std_setup_min", 0.0) or 0.0
@@ -216,7 +220,7 @@ def actual_metrics(a, masters=None, working=None, default_setup=DEFAULT_STD_SETU
     cap = _cap(a, working)
     if cap is not None:
         h = min(h, cap)
-    return metrics(g, h, ok, a.qty_rejected, setting_credit(a, default_setup),
+    return metrics(g, h, ok, a.qty_rejected, setting_out(a, default_setup),
                    downtime_out(a)), g
 
 
@@ -226,10 +230,10 @@ def _r(x, nd=2):
 
 def report_row(a, masters=None, working=None, default_setup=DEFAULT_STD_SETUP_MIN):
     """One sheet row for one punch: its inputs, planned qty, total qty, the
-    credits, the standard minutes it earned (total qty x cycle time) and the
-    operator minutes (those plus the credits)."""
+    setting time and downtime taken out, and the standard minutes it earned
+    (total qty x cycle time)."""
     (planned, total, prod, eff), g = actual_metrics(a, masters, working, default_setup)
-    credit, down = setting_credit(a, default_setup), downtime_out(a)
+    credit, down = setting_out(a, default_setup), downtime_out(a)
     ok = max((a.qty_produced or 0.0) - (a.qty_rejected or 0.0), 0.0)
     values = (
         a.entry_date.strftime("%d-%m-%Y"),
@@ -258,7 +262,6 @@ def report_row(a, masters=None, working=None, default_setup=DEFAULT_STD_SETUP_MI
         credit,
         _r(down, 1),
         None if g is None else _r(total * g, 1),
-        None if g is None else _r(total * g + credit, 1),
     )
     return dict(zip(REPORT_COLUMNS, values))
 
@@ -303,7 +306,7 @@ def _shift_totals(lines, masters, working=None, default_setup=DEFAULT_STD_SETUP_
     cap = _cap(lines[0], working)
     h = entered if cap is None else min(entered, cap)
     setting = sum(a.actual_setup_min or 0.0 for a in lines)
-    credit = sum(setting_credit(a, default_setup) for a in lines)
+    credit = sum(setting_out(a, default_setup) for a in lines)
     down = sum(downtime_out(a) for a in lines)
     no_op = sum(a.no_operator_min or 0.0 for a in lines)
     earned, pieces, no_ct, terms = 0.0, 0.0, 0, []
@@ -326,15 +329,15 @@ def _shift_totals(lines, masters, working=None, default_setup=DEFAULT_STD_SETUP_
     if cap is not None and entered > cap:
         notes.append(f"{entered:g} entered; the shift has {cap:g} working minutes after "
                      f"its meal break, so {cap:g} is used")
-    judged = h - down
+    judged = h - down - credit
     if h > 0 and judged <= 0:
-        notes.append(f"downtime ({down:g} min) takes up the whole shift: nothing left "
-                     f"to judge the operator on")
+        notes.append(f"downtime ({down:g} min) and setting time ({credit:g} min) take up "
+                     f"the whole shift: nothing left to judge the operator on")
     complete = not no_ct and h > 0 and judged > 0
     return {"h": h, "entered": entered, "cap": cap, "setting": setting,
             "credit": credit, "down": down, "judged": judged,
             "no_op": no_op,
-            "earned": earned, "op_earned": earned + credit,
+            "earned": earned,
             "pieces": pieces, "complete": complete, "notes": notes, "terms": terms}
 
 
@@ -347,15 +350,13 @@ def _n(x):
 def _working(earned_text, t, ok, avail_text=None):
     """The arithmetic behind a shift or month figure, written out in full."""
     parts = [f"Standard minutes earned = {earned_text} = {_n(t['earned'])}"]
-    parts.append(f"Operator minutes earned = {_n(t['earned'])} earned + {_n(t['credit'])} "
-                 f"setting credit = {_n(t['op_earned'])}")
     if avail_text:
         parts.append(avail_text)
     parts.append(f"Minutes judged on = {_n(t['h'])} available - {_n(t['down'])} downtime "
-                 f"= {_n(t['judged'])}")
+                 f"- {_n(t['credit'])} setting time = {_n(t['judged'])}")
     if ok:
-        parts.append(f"Operator efficiency = {_n(t['op_earned'])} / {_n(t['judged'])} = "
-                     f"{t['op_earned'] / t['judged'] * 100:.1f}%")
+        parts.append(f"Operator efficiency = {_n(t['earned'])} / {_n(t['judged'])} = "
+                     f"{t['earned'] / t['judged'] * 100:.1f}%")
         parts.append(f"Overall productivity = {_n(t['earned'])} / {_n(t['h'])} = "
                      f"{t['earned'] / t['h'] * 100:.1f}%")
     else:
@@ -389,10 +390,10 @@ def shift_rows(actuals, masters, year, month, working=None,
             t["entered"] or None, t["cap"],
             t["h"] or None, t["setting"], t["credit"],
             round(t["down"], 1), round(t["judged"], 1), t["no_op"],
-            round(t["earned"], 1), round(t["op_earned"], 1), t["pieces"],
+            round(t["earned"], 1), t["pieces"],
             "Yes" if ok else "No",
             _pct(t["earned"], t["h"]) if ok else None,
-            _pct(t["op_earned"], t["judged"]) if ok else None,
+            _pct(t["earned"], t["judged"]) if ok else None,
             "; ".join(t["notes"]),
             _working(" + ".join(t["terms"]), t, ok,
                      (f"Minutes available = smaller of {_n(t['entered'])} entered and "
@@ -419,18 +420,18 @@ def operator_month_rows(actuals, masters, year, month, working=None,
                  if t["complete"]]
         tot = {k: sum(t[k] for t in counted)
                for k in ("h", "setting", "credit", "down", "judged", "no_op",
-                         "earned", "op_earned")}
+                         "earned")}
         left_out = len(shifts) - len(counted)
         note = (f"{left_out} shift{'s' if left_out != 1 else ''} left out "
-                f"(missing cycle time or minutes, or all downtime; see the shift table)") if left_out else ""
+                f"(missing cycle time or minutes, or all downtime and setting; see the shift table)") if left_out else ""
         out.append(dict(zip(MONTH_COLUMNS, (
             op, len(shifts), len(counted),
             tot["h"] or None, tot["setting"], tot["credit"],
             round(tot["down"], 1), round(tot["judged"], 1),
-            tot["no_op"], round(tot["earned"], 1), round(tot["op_earned"], 1),
+            tot["no_op"], round(tot["earned"], 1),
             sum(t["pieces"] for _, _, t in shifts),
             _pct(tot["earned"], tot["h"]) if counted else None,
-            _pct(tot["op_earned"], tot["judged"]) if counted else None,
+            _pct(tot["earned"], tot["judged"]) if counted else None,
             note,
             _working("sum over the shifts counted (" + ", ".join(names) + ")" if counted
                      else "no shift counted", tot, bool(counted)),

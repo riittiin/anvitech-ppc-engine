@@ -415,18 +415,17 @@
         the operator made in that shift, against the shift's minutes counted once.
         <strong>Standard minutes earned</strong> = for every line, total actual qty (OK + rejected)
         × cycle time, added up.
-        <strong>Operator minutes earned</strong> = standard minutes earned + the standard
-        setting time on every line where a setup was typed (90 if the standard is blank).
         <strong>Minutes judged on</strong> = minutes available − downtime (no power + no
-        operator + machine breakdown + tool problem + no load + other work done). Downtime comes
-        out of his time; it never counts as work he did. Setting time beyond the standard is not
-        credited: it counts against the operator.
-        <strong>Operator efficiency</strong> = operator minutes earned ÷ minutes judged on.
+        operator + machine breakdown + tool problem + no load + other work done) − the standard
+        setting time on every line where a setup was typed (90 if the standard is blank).
+        Downtime and setting time come out of his time; they never count as work he did.
+        Setting time beyond the standard is not taken out: it counts against the operator.
+        <strong>Operator efficiency</strong> = standard minutes earned ÷ minutes judged on.
         <strong>Overall productivity</strong> = standard minutes earned ÷ minutes available,
         the real output of the shift with no credits.
         The month figure adds up the minutes of all the operator's shifts, then divides.
         A shift with a line that has no cycle time, with no minutes entered, or whose downtime
-        takes up the whole shift, shows "-" and is
+        and setting time take up the whole shift, shows "-" and is
         left out of the month total; its note says why. Cycle time comes from the Item's
         Process Master. The report starts on 03-10-2026, the first day Daily Entry had these
         fields. In the Excel download every figure is a formula: click a cell to see what it
