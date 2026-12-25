@@ -3397,16 +3397,66 @@ function plMoney(v) {
   return (n < 0 ? "-" : "") + "\u20B9" + Math.abs(n).toLocaleString("en-IN");
 }
 // A cost summed from only the machines that have a rate: the number, and why it is short.
-function plCost(v, partial, missing) {
+function plCost(v, partial, missing, noCycle) {
   if (!partial) return plMoney(v);
-  const why = "incomplete (rate not set: " + (missing || []).map(escapeHtml).join(", ") + ")";
+  const bits = [];
+  if ((missing || []).length) bits.push("rate not set: " + missing.map(escapeHtml).join(", "));
+  if ((noCycle || []).length) bits.push("no cycle time: " + noCycle.map(escapeHtml).join(", "));
+  const why = "incomplete (" + bits.join("; ") + ")";
   return v == null ? why : plMoney(v) + ' <span class="muted">' + why + "</span>";
 }
 function plTot(v, f) { return v == null ? "-" : f(v); }
 function plCount(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
 function plHrs(v) { return v == null ? "not punched" : Number(v).toFixed(1); }
+// Shift time with no work, setup or stoppage entered against it. Shown beside the cost,
+// never added to it.
+function plIdle(hrs, cost) {
+  if (!hrs) return "0.0 hrs";
+  return Number(hrs).toFixed(1) + " hrs" + (cost == null ? "" : '<br><span class="muted">' + plMoney(cost) + "</span>");
+}
 function plDiffCls(v) { return v != null && v > 0 ? ' style="color:var(--danger);font-weight:600"' : ""; }
 function plPct(v) { return v == null ? "" : (v > 0 ? "+" : "") + v.toFixed(1) + "%"; }
+
+// ---- The working behind each figure (owner, 2026-12-25). Every number here comes from
+// the server; nothing is worked out in the browser. Costs are written from MINUTES
+// (minutes / 60 x rate), because hours are rounded and would not check on a calculator.
+function plNum(v) { return v == null ? "-" : Number(Number(v).toFixed(3)).toLocaleString("en-IN", { maximumFractionDigits: 3 }); }
+function plPaise(v) { return "\u20B9" + Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function plCostWorking(x) {
+  if (x.minutes == null) return "no cycle time";
+  if (x.rate == null) return "rate not set";
+  return plNum(x.minutes) + " min \u00F7 60 \u00D7 \u20B9" + plNum(x.rate) + " = <b>" + plPaise(x.cost) + "</b>";
+}
+function plWorking(s) {
+  const e = escapeHtml, wrap = ' style="white-space:normal"';
+  let h = '<details><summary style="cursor:pointer">Show how ' + e(s.process) + " was worked out</summary>";
+  h += "<p" + wrap + "><b>Planned</b> (fixed when the first entry was made)</p>";
+  if (!s.plan_calc.length) h += "<p>This step was not in the plan.</p>";
+  for (const p of s.plan_calc) {
+    h += "<p" + wrap + ">" + e(p.machine) + ": " + plNum(p.pieces) + " pieces \u00D7 " + plNum(p.cycle) + " min = " + plNum(p.run_min) +
+      " min, plus setting " + plNum(p.setup_min) + " min = " + plNum(p.minutes) + " min. Cost: " + plCostWorking(p) + "</p>";
+  }
+  h += "<p><b>Actual</b> (from Daily Entry)</p>";
+  if (!s.entries.length) return h + "<p>No entry was made for this step.</p></details>";
+  h += '<table><thead><tr><th>Date</th><th>Shift</th><th>Machine</th><th>Operator</th><th class="num">Pieces</th><th class="num">Cycle time (min)</th>' +
+    '<th class="num">Pieces \u00D7 cycle</th><th class="num">+ Setting (min)</th><th class="num">= Work (min)</th><th class="num">Cost</th></tr></thead><tbody>';
+  for (const x of s.entries) {
+    h += "<tr><td>" + e(x.date) + "</td><td>" + e(x.shift) + "</td><td>" + e(x.machine) + "</td><td>" + e(x.operator) + '</td><td class="num">' + plNum(x.pieces) +
+      '</td><td class="num">' + (x.cycle == null ? "no cycle time" : plNum(x.cycle)) + '</td><td class="num">' + plNum(x.run_min) + '</td><td class="num">' + plNum(x.setup_min) +
+      '</td><td class="num">' + plNum(x.minutes) + '</td><td class="num">' + plCostWorking(x) + "</td></tr>";
+  }
+  if (s.actual_cost != null) h += '<tr style="font-weight:600"><td colspan="9">Actual cost of this step</td><td class="num">' + plPaise(s.actual_cost) + "</td></tr>";
+  h += "</tbody></table><p" + wrap + "><b>Time not accounted for</b> (not in the cost). Left over = shift minutes, less stoppages, less all work entered on that machine in that shift. " +
+    "When a machine had more than one entry in the shift, the time left over is shared between them by their work.</p>";
+  h += '<table><thead><tr><th>Date</th><th>Shift</th><th>Machine</th><th class="num">Shift (min)</th><th class="num">\u2212 Stoppages</th><th class="num">\u2212 All work entered</th>' +
+    '<th class="num">= Left over</th><th class="num">Entries in the shift</th><th class="num">Share of this entry</th></tr></thead><tbody>';
+  for (const x of s.entries) {
+    h += "<tr><td>" + e(x.date) + "</td><td>" + e(x.shift) + "</td><td>" + e(x.machine) + '</td><td class="num">' + plNum(x.shift_min) + '</td><td class="num">' + plNum(x.stoppage_min) +
+      '</td><td class="num">' + plNum(x.shift_work_min) + '</td><td class="num">' + (x.left_min == null ? "not known" : plNum(x.left_min)) + '</td><td class="num">' + x.shift_entries +
+      '</td><td class="num">' + (x.left_min == null ? "not known" : plNum(x.idle_min) + " min") + "</td></tr>";
+  }
+  return h + "</tbody></table></details>";
+}
 
 async function renderProfitLoss() {
   const mount = document.getElementById("pl-mount");
@@ -3422,34 +3472,43 @@ async function renderProfitLoss() {
   if (!d.rows.length) {
     h += '<p class="empty">No finished orders to show yet.</p>';
   } else {
-    h += '<table><thead><tr><th>SO No</th><th>Item</th><th class="num">Qty</th><th>Completed on</th>' +
+    h += '<div style="overflow-x:auto"><table><thead><tr><th>SO No</th><th>Item</th><th class="num">Qty</th><th>Completed on</th>' +
       '<th class="num">Planned hrs</th><th class="num">Planned cost</th><th class="num">Actual hrs</th>' +
-      '<th class="num">Actual cost</th><th class="num">Difference</th><th class="num">Difference %</th></tr></thead><tbody>';
+      '<th class="num">Actual cost</th><th class="num">Difference</th><th class="num">Difference %</th><th class="num">Time not<br>accounted for</th></tr></thead><tbody>';
     for (const r of d.rows) {
       const key = r.so_no + "\x1f" + r.item_code;
       const none = r.steps.length > 0 && r.not_punched.length === r.steps.length;   // nothing punched at all
       const dash = "-";
       h += '<tr class="pl-row" data-k="' + e(key) + '" style="cursor:pointer">' +
-        "<td>" + e(r.so_no) + "</td><td>" + e(r.item_code) + (r.item_name ? " " + e(r.item_name) : "") + "</td>" +
+        "<td>" + e(r.so_no) + '</td><td style="white-space:normal">' + e(r.item_code) + (r.item_name ? " " + e(r.item_name) : "") + "</td>" +
         '<td class="num">' + r.qty + "</td><td>" + e(r.completed_on) + "</td>" +
         '<td class="num">' + plHrs(r.planned_hours) + '</td><td class="num">' + plCost(r.planned_cost, r.planned_cost_partial, r.rates_missing) + "</td>" +
-        '<td class="num">' + (none ? dash : plHrs(r.actual_hours)) + '</td><td class="num">' + (none ? dash : plCost(r.actual_cost, r.actual_cost_partial, r.rates_missing)) + "</td>" +
+        '<td class="num">' + (none ? dash : plHrs(r.actual_hours)) + '</td><td class="num">' + (none ? dash : plCost(r.actual_cost, r.actual_cost_partial, r.rates_missing, r.no_cycle)) + "</td>" +
         '<td class="num"' + plDiffCls(r.diff_cost) + ">" + (none ? dash : (r.diff_cost == null ? "" : plMoney(r.diff_cost))) + "</td>" +
-        '<td class="num"' + plDiffCls(r.diff_cost) + ">" + (none ? dash : plPct(r.diff_pct)) + "</td></tr>";
+        '<td class="num"' + plDiffCls(r.diff_cost) + ">" + (none ? dash : plPct(r.diff_pct)) + "</td>" +
+        '<td class="num">' + plIdle(r.idle_hours, r.idle_cost) + "</td></tr>";
       const notes = [];
       if (r.not_punched.length) notes.push("actual incomplete: " + r.not_punched.length + " step(s) not punched");
-      if (notes.length) h += '<tr><td colspan="10" class="muted" style="padding-top:0">' + notes.join(" | ") + "</td></tr>";
+      if (notes.length) h += '<tr><td colspan="11" class="muted" style="padding-top:0">' + notes.join(" | ") + "</td></tr>";
       if (plOpen.has(key)) {
-        h += '<tr><td colspan="10"><table><thead><tr><th>Step</th><th>Planned machine</th><th class="num">Planned hrs</th>' +
-          '<th class="num">Planned cost</th><th>Actual machine</th><th class="num">Actual hrs</th><th class="num">Actual cost</th></tr></thead><tbody>';
+        h += '<tr><td colspan="11"><table><thead><tr><th>Step</th><th>Planned machine</th><th class="num">Planned hrs</th>' +
+          '<th class="num">Planned cost</th><th>Actual machine</th><th class="num">Actual hrs</th><th class="num">Actual cost</th><th class="num">Time not<br>accounted for</th></tr></thead><tbody>';
         for (const s of r.steps) {
-          const np = s.status === "not punched";
+          const np = s.status === "not punched" || s.status === "no cycle time" ? s.status : "";
           h += "<tr><td>" + e(s.process) + "</td><td>" + e(s.planned_machine || "") + '</td><td class="num">' + plHrs(s.planned_hours) +
             '</td><td class="num">' + plMoney(s.planned_cost) + "</td><td>" + e((s.actual_machines || []).join(", ")) +
-            '</td><td class="num">' + (np ? "not punched" : plHrs(s.actual_hours)) +
-            '</td><td class="num">' + (np ? "not punched" : plMoney(s.actual_cost)) + "</td></tr>";
+            '</td><td class="num">' + (np || plHrs(s.actual_hours)) +
+            '</td><td class="num">' + (np || plMoney(s.actual_cost)) +
+            '</td><td class="num">' + plIdle(s.idle_hours, null) + "</td></tr>";
+          h += '<tr><td colspan="8">' + plWorking(s) + "</td></tr>";
         }
-        h += "</tbody></table></td></tr>";
+        h += "</tbody></table>";
+        if (r.diff_cost != null) h += '<p style="white-space:normal">Difference = actual cost ' + plPaise(r.actual_cost) + " less planned cost " + plPaise(r.planned_cost) +
+          " = " + (r.diff_cost < 0 ? "-" : "") + plPaise(Math.abs(r.diff_cost)) + " (" + plPct(r.diff_pct) + " of planned cost)</p>";
+        if (r.overfull.length) h += '<p class="muted" style="white-space:normal">Check these entries. More work was entered than the shift can hold: ' +
+          r.overfull.map(o => e(o.machine) + " on " + e(o.date) + ", " + e(o.shift) + " (" + o.work_min.toLocaleString("en-IN") +
+            " minutes of work in a " + o.shift_min + " minute shift)").join("; ") + ".</p>";
+        h += "</td></tr>";
       }
     }
     const t = d.totals;
@@ -3457,8 +3516,9 @@ async function renderProfitLoss() {
     h += '<tr style="font-weight:600"><td colspan="4">Totals (' + plCount(t.orders, "order") + ", " + t.incomplete + " incomplete)</td>" +
       '<td class="num">' + plTot(t.planned_hours, hrs) + '</td><td class="num">' + plTot(t.planned_cost, plMoney) + '</td>' +
       '<td class="num">' + plTot(t.actual_hours, hrs) + '</td><td class="num">' + plTot(t.actual_cost, plMoney) + '</td>' +
-      '<td class="num"' + plDiffCls(t.diff_cost) + ">" + plTot(t.diff_cost, plMoney) + '</td><td class="num"' + plDiffCls(t.diff_cost) + ">" + plPct(t.diff_pct) + "</td></tr>";
-    h += "</tbody></table>";
+      '<td class="num"' + plDiffCls(t.diff_cost) + ">" + plTot(t.diff_cost, plMoney) + '</td><td class="num"' + plDiffCls(t.diff_cost) + ">" + plPct(t.diff_pct) + "</td>" +
+      '<td class="num">' + (t.idle_hours == null ? "-" : plIdle(t.idle_hours, t.idle_cost)) + "</td></tr>";
+    h += "</tbody></table></div>";
     h += '<p class="muted">Totals cover the ' + plCount(t.counted, "complete order") + " only.</p>";
   }
   if (d.not_shown.length) {

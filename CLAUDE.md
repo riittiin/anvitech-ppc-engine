@@ -2,6 +2,31 @@
 
 > ## ⚠️ CURRENT STATE — READ THIS FIRST (updated 2026-11-11)
 >
+> - **PROFIT AND LOSS CHARGES THE WORK, NEVER THE WHOLE SHIFT (2026-12-25, owner
+>   report "everything is showing in loss"; replaces the machine-shift sharing rule of
+>   2026-11-11 described further down).** The form's "minutes in shift" is a fixed 630/570,
+>   so the old rule billed a whole shift to whatever was punched on the machine (live:
+>   9 pieces x 1.5 min charged 630 min). Now, in `engine/profit_loss.py`, **actual =
+>   pieces x cycle time + setup typed**; shift time with no work, setup or stoppage
+>   entered is reported beside the cost as **"Time not accounted for"** (`idle_hours` /
+>   `idle_cost`), never in it. Work longer than the shift is counted in full and listed
+>   in the row's breakdown (`overfull`). No cycle time = said so, never 0 (`no_cycle`).
+>   **Every figure shows its working (owner, same day):** opening an order, then a step,
+>   lists the plan's pieces x cycle + setup and every Daily Entry line behind the actual,
+>   down to minutes / 60 x rate, plus how the time not accounted for was reached
+>   (`steps[].plan_calc`, `steps[].entries`). The server builds it, the browser only draws
+>   it; on the live copy 252 plan and 588 entry workings re-added with 0 mismatches.
+>   **The cycle time is the one SAVED ON THE ENTRY (`cycle_time_min`), not today's
+>   master:** the plan side is frozen at the first punch and cycle times are edited often
+>   (about 28 item-steps since November, 9611416360 2.6 -> 3.28), so the current master
+>   would show edits as overruns. Production analysis still reads the current master, on
+>   purpose. **Limit, told to the owner:** work is taken at standard, so slow running
+>   shows as time not accounted for, not as cost. **Measured on a read-only live copy,
+>   71 orders:** over plan 49 of 59 -> 31 of 59, total difference +39.9% -> +1.7%, 944 h
+>   not accounted for; every row matched an independent recompute from the raw entries;
+>   plan hashes identical, 4 of 4 stages; 11 of 11 mutations caught. Owner's calls:
+>   deburring / washing / packing stay uncounted; no selling price in the app, the
+>   director compares by hand.
 > - **PROFIT AND LOSS TAB: PLANNED VS ACTUAL MACHINE COST PER FINISHED ORDER
 >   (2026-11-11, owner request; branch `profit-loss`, NOT PUSHED; spec
 >   `docs/superpowers/specs/2026-11-11-profit-and-loss-design.md`, evidence + harnesses

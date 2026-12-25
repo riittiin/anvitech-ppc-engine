@@ -1,4 +1,5 @@
-"""Planned machine minutes per order, read from a plan.
+"""Planned vs actual machine cost per finished order: planned minutes read from a plan,
+actual minutes from the work punched on Daily Entry.
 
 Pure and reporting-only: no store, no HTTP, never touches a plan. Spec:
 docs/superpowers/specs/2026-11-11-profit-and-loss-design.md (sections 6 and 8).
@@ -146,57 +147,110 @@ def _counted_step(masters, item_code, process, kinds) -> bool:
     return True
 
 
-def actual_minutes(actuals, masters, kinds, working) -> dict:
-    """(so_no, item_code) -> [{step, process, machine, minutes}] from the floor punches.
+def _entry_cycle(masters, a):
+    """Minutes per piece for one punch: the cycle time SAVED ON THE ENTRY when it was
+    punched, and the current master only when the entry has none. The planned figure is
+    frozen at the first punch, so reading today's master here would turn a later edit of
+    a cycle time into a cost overrun nobody on the floor caused. (Production analysis
+    reads the current master on purpose; it compares with no frozen figure.)"""
+    saved = getattr(a, "cycle_time_min", None)
+    if _num(saved) and saved > 0:
+        return float(saved)
+    return cycle_time_for(masters, a.item_code, a.process)
 
-    A punch's minutes are its shift minutes (capped at the shift's working minutes)
-    less its downtime; setup stays in. Punches sharing one (machine, date, shift) that
-    together claim more than the shift can hold share it by pieces*cycle + setup.
+
+def _entry_work(masters, a):
+    """(work minutes, no_cycle) of one punch: pieces made x cycle time + the setup typed.
+    ``qty_produced`` is ALL pieces made, rejects included. Pieces with no cycle time
+    anywhere give (None, True): unknown, never 0."""
+    pieces = a.qty_produced or 0.0
+    setup = a.actual_setup_min or 0.0
+    if pieces <= 0:
+        return setup, False
+    cycle = _entry_cycle(masters, a)
+    if cycle is None:
+        return None, True
+    return pieces * cycle + setup, False
+
+
+def actual_minutes(actuals, masters, kinds, working) -> dict:
+    """(so_no, item_code) -> [{step, process, machine, minutes, idle_min, no_cycle, over,
+    calc}] from the floor punches. ``calc`` is the working behind the figures, shown on
+    the tab: the punch's own numbers and its machine-shift's (``left_min`` None = the
+    shift time left over cannot be known).
+
+    ``minutes`` is the WORK the punch reports: pieces x cycle time + setup typed (owner,
+    2026-12-25). It is never the length of the shift: "minutes in shift" is a fixed
+    630/570 on the form, so charging it billed a whole shift for nine pieces.
+
+    ``idle_min`` is the machine's shift time nobody accounted for (shift minutes, less
+    every typed stoppage, less the work of every job on it), shared between the jobs of
+    that machine-shift by their work. It is reported beside the cost, never in it.
+
+    ``over`` is set when the work punched on a machine-shift is longer than the whole
+    shift (stoppages left out of the test: the floor may repeat one on several entries);
+    the work is still counted in full.
+
     A punch with no machine is flagged (``machine`` "", ``minutes`` None) only when its
     step is a COUNTED step (``_counted_step``); the real form saves outsourced, dispatch
     and blank-Allotted manual steps with no machine, and those are dropped silently.
     """
-    items = [a for a in actuals or [] if (getattr(a, "shift_minutes", 0.0) or 0.0) > 0]
+    items = list(actuals or [])
+    work = [_entry_work(masters, a) for a in items]
     groups: dict = {}
     for i, a in enumerate(items):
         if a.machine:
             groups.setdefault((a.machine, a.entry_date, (a.shift or "").strip()), []).append(i)
 
-    hours = {}
+    idle, over, shift_calc = {}, {}, {}
     for (mid, day, shift), idx in groups.items():
         cap = working.get(shift) if working else None
-        hs = {i: min(items[i].shift_minutes, cap) if cap is not None else items[i].shift_minutes
-              for i in idx}
-        if cap is not None and sum(hs.values()) > cap:
-            ws = {}
+        typed = sum(max(0.0, items[i].shift_minutes or 0.0) for i in idx)
+        sc = {"shift_min": None, "stoppage_min": None, "shift_work_min": None,
+              "left_min": None, "shift_entries": len(idx)}
+        shift_calc.update({i: sc for i in idx})
+        if typed <= 0:
+            continue                      # no shift length on file: nothing to compare with
+        total = typed if cap is None else min(typed, cap)
+        down = sum(getattr(items[i], f, 0.0) or 0.0
+                   for i in idx for f, _ in Actual.DOWNTIME_FIELDS)
+        room = max(0.0, total - down)
+        done = sum(work[i][0] or 0.0 for i in idx)
+        sc.update(shift_min=total, stoppage_min=down, shift_work_min=done)
+        if done > total + 0.5:
+            flag = {"machine": mid, "date": day.isoformat(), "shift": shift,
+                    "work_min": done, "shift_min": total}
+            over.update({i: flag for i in idx})
+            sc["left_min"] = 0.0
+        elif not any(work[i][1] for i in idx):   # a job of unknown length: leftover unknown
+            sc["left_min"] = max(0.0, room - done)
             for i in idx:
-                a = items[i]
-                co = cycle_time_for(masters, a.item_code, a.process)
-                if co is None:
-                    co = getattr(a, "cycle_time_min", None)
-                if not _num(co):
-                    co = 0.0
-                ws[i] = (a.qty_produced or 0.0) * co + (a.actual_setup_min or 0.0)
-            tot = sum(ws.values())
-            hs = {i: cap * (ws[i] / tot if tot > 0 else 1.0 / len(idx)) for i in idx}
-        hours.update(hs)
+                share = work[i][0] / done if done > 0 else 1.0 / len(idx)
+                idle[i] = (room - done) * share if room > done else 0.0
 
     out: dict = {}
     for i, a in enumerate(items):
         step = normalize_process_name(a.process)
+        minutes, no_cycle = work[i]
         if not a.machine:
-            if not _counted_step(masters, a.item_code, a.process, kinds):
+            if ((a.qty_produced or 0.0) <= 0 and minutes == 0) or not _counted_step(
+                    masters, a.item_code, a.process, kinds):
                 continue
             out.setdefault(a.key, []).append(
                 {"step": step, "process": a.process, "machine": "", "minutes": None})
             continue
         if kinds.get(a.machine) not in COUNTED_KINDS:
             continue
-        down = sum(getattr(a, f, 0.0) or 0.0 for f, _ in Actual.DOWNTIME_FIELDS)
-        m = max(0.0, hours[i] - down)
-        if m > 0:
-            out.setdefault(a.key, []).append(
-                {"step": step, "process": a.process, "machine": a.machine, "minutes": m})
+        if minutes == 0 and not idle.get(i):
+            continue
+        pieces, cycle = a.qty_produced or 0.0, _entry_cycle(masters, a)
+        out.setdefault(a.key, []).append(
+            {"step": step, "process": a.process, "machine": a.machine, "minutes": minutes,
+             "idle_min": idle.get(i, 0.0), "no_cycle": no_cycle, "over": over.get(i),
+             "calc": {"date": a.entry_date.isoformat(), "shift": (a.shift or "").strip(),
+                      "operator": a.operator or "", "pieces": pieces, "cycle": cycle,
+                      "run_min": None if no_cycle else pieces * (cycle or 0.0),
+                      "setup_min": a.actual_setup_min or 0.0, **shift_calc[i]}})
     return out
 
 
@@ -232,14 +286,45 @@ def _fmt_date(d):
     return d.strftime("%d-%m-%Y") if d else ""
 
 
-def _step_row(process, planned, actual, rates, missing):
-    """planned / actual: {machine: minutes} (planned may be empty)."""
+def _priced_minutes(minutes, rate):
+    """The last leg of every working: minutes -> hours -> rupees. Unknown stays None."""
+    known = minutes is not None
+    return {"minutes": _r2(minutes), "hours": _r2(minutes / 60.0) if known else None,
+            "rate": rate,
+            "cost": _r2(minutes / 60.0 * rate) if known and rate is not None else None}
+
+
+def _plan_working(s, qty, rates):
+    """The working of one planned step. The snapshot keeps minutes, not pieces; it is
+    only taken while the order has no punch, so its pieces are the ordered quantity."""
+    run, setup = s.get("run_min") or 0.0, s.get("setup_min") or 0.0
+    return {"machine": s["machine"], "pieces": qty,
+            "cycle": round(run / qty, 3) if qty else None,
+            "run_min": _r2(run), "setup_min": _r2(setup),
+            **_priced_minutes(run + setup, rates.get(s["machine"]))}
+
+
+def _entry_working(a, rates):
+    """The working of one Daily Entry line."""
+    c = a["calc"]
+    return {**{k: _r2(v) if isinstance(v, float) and k != "cycle" else v for k, v in c.items()},
+            "date": _fmt_date(date.fromisoformat(c["date"])), "machine": a["machine"],
+            "idle_min": _r2(a.get("idle_min") or 0.0),
+            **_priced_minutes(a["minutes"], rates.get(a["machine"]))}
+
+
+def _step_row(process, planned, actual, rates, missing, no_cycle=False, idle=None):
+    """planned / actual / idle: {machine: minutes} (planned may be empty). ``no_cycle``:
+    some pieces of this step have no cycle time, so its actual figure is unknown."""
     pc, ac = _cost(planned, rates), _cost(actual, rates)
     ph, ah = sum(planned.values()) / 60.0, sum(actual.values()) / 60.0
     for m in list(planned) + list(actual):
         if rates.get(m) is None:
             missing.add(m)
-    if not actual:
+    known = bool(actual) and not no_cycle
+    if no_cycle:
+        status = "no cycle time"
+    elif not actual:
         status = "not punched"
     elif pc is None or ac is None:
         status = "rate not set"
@@ -247,8 +332,9 @@ def _step_row(process, planned, actual, rates, missing):
         status = "ok"
     return {"process": process, "planned_machine": "/".join(planned),
             "planned_hours": ph, "planned_cost": pc,
-            "actual_machines": list(actual), "actual_hours": ah if actual else None,
-            "actual_cost": ac if actual else None, "status": status}
+            "actual_machines": list(actual), "actual_hours": ah if known else None,
+            "actual_cost": ac if known else None,
+            "idle_hours": sum((idle or {}).values()) / 60.0, "status": status}
 
 
 def build_report(completed, snapshot, actual, rates) -> dict:
@@ -265,7 +351,7 @@ def build_report(completed, snapshot, actual, rates) -> dict:
             continue
         steps = (doc or {}).get("steps") or []
         acts = (actual or {}).get(o.key) or []
-        if any(a.get("machine") in ("", None) or a.get("minutes") is None for a in acts):
+        if any(a.get("machine") in ("", None) for a in acts):
             not_shown.append({"so_no": o.so_no, "item_code": o.item_code,
                               "reason": "a punch has no machine, so its time cannot be priced"})
             continue
@@ -281,22 +367,42 @@ def build_report(completed, snapshot, actual, rates) -> dict:
                 label[n] = s.get("process") or n
             m = plan_by.setdefault(n, {})
             m[s["machine"]] = m.get(s["machine"], 0.0) + (s.get("setup_min") or 0) + (s.get("run_min") or 0)
+        idle_by, no_cycle, overfull = {}, [], []
         for a in acts:
             n = a["step"]
-            if n not in plan_by and n not in act_by:
+            if n not in label:
                 order_names.append(n)
                 label[n] = a.get("process") or n
-            m = act_by.setdefault(n, {})
-            m[a["machine"]] = m.get(a["machine"], 0.0) + a["minutes"]
+            mid = a["machine"]
+            im = idle_by.setdefault(n, {})
+            im[mid] = im.get(mid, 0.0) + (a.get("idle_min") or 0.0)
+            f = a.get("over")
+            if f and f not in overfull:
+                overfull.append(f)
+            if a.get("no_cycle"):
+                if n not in no_cycle:
+                    no_cycle.append(n)
+            elif a["minutes"] > 0:        # no pieces and no setup: the step is not punched
+                m = act_by.setdefault(n, {})
+                m[mid] = m.get(mid, 0.0) + a["minutes"]
         missing, srows, not_punched = set(), [], []
         for n in order_names:
-            r = _step_row(label[n], plan_by.get(n, {}), act_by.get(n, {}), rates or {}, missing)
+            r = _step_row(label[n], plan_by.get(n, {}), act_by.get(n, {}), rates or {}, missing,
+                          n in no_cycle, idle_by.get(n))
+            r["plan_calc"] = [_plan_working(s, o.ordered_qty, rates or {})
+                              for s in steps if s["step"] == n]
+            r["entries"] = [_entry_working(a, rates or {}) for a in sorted(
+                (a for a in acts if a["step"] == n and a.get("calc")),
+                key=lambda a: (a["calc"]["date"], a["calc"]["shift"], a["machine"]))]
             if r["status"] == "not punched":
                 not_punched.append(label[n])
             srows.append(r)
         r_rates = rates or {}
         p_cost, p_part = _priced([plan_by.get(n, {}) for n in order_names], r_rates)
-        a_cost, a_part = _priced([act_by[n] for n in order_names if n in act_by], r_rates)
+        a_cost, a_part = _priced([act_by[n] for n in order_names
+                                  if n in act_by and n not in no_cycle], r_rates)
+        i_cost, _ = _priced(idle_by.values(), r_rates)
+        a_part = a_part or bool(no_cycle)
         diff = (None if p_cost is None or a_cost is None or p_part or a_part
                 else a_cost - p_cost)
         pct = None if diff is None or not p_cost else diff / p_cost * 100
@@ -308,26 +414,36 @@ def build_report(completed, snapshot, actual, rates) -> dict:
             "planned_cost": _r2(p_cost), "planned_cost_partial": p_part,
             "actual_hours": _r2(sum(r["actual_hours"] or 0.0 for r in srows)),
             "actual_cost": _r2(a_cost), "actual_cost_partial": a_part, "diff_cost": _r2(diff), "diff_pct": _r2(pct),
+            "idle_hours": _r2(sum(r["idle_hours"] for r in srows)), "idle_cost": _r2(i_cost),
             "not_punched": not_punched, "rates_missing": sorted(missing),
+            "no_cycle": [label[n] for n in no_cycle],
+            "overfull": [{**f, "date": _fmt_date(date.fromisoformat(f["date"])),
+                          "work_min": round(f["work_min"]), "shift_min": round(f["shift_min"])}
+                         for f in sorted(overfull, key=lambda f: (f["date"], f["shift"], f["machine"]))],
             "steps": [{**r, "planned_hours": _r2(r["planned_hours"]),
                        "planned_cost": _r2(r["planned_cost"]),
                        "actual_hours": _r2(r["actual_hours"]),
-                       "actual_cost": _r2(r["actual_cost"])} for r in srows],
+                       "actual_cost": _r2(r["actual_cost"]),
+                       "idle_hours": _r2(r["idle_hours"])} for r in srows],
         })
     rows.sort(key=lambda r: r["_sort"] or date.min, reverse=True)
     for r in rows:
         del r["_sort"]
     full = [r for r in rows if not r["not_punched"] and not r["rates_missing"]
+            and not r["no_cycle"]
             and r["planned_cost"] is not None and r["actual_cost"] is not None]
     pt = sum(r["planned_cost"] for r in full)
     at = sum(r["actual_cost"] for r in full)
     some = bool(full)                     # no complete order: no total, never a 0
     totals = {"orders": len(rows), "counted": len(full),
-              "incomplete": sum(1 for r in rows if r["not_punched"] or r["rates_missing"]),
+              "incomplete": sum(1 for r in rows if r["not_punched"] or r["rates_missing"]
+                                or r["no_cycle"]),
               "planned_hours": _r2(sum(r["planned_hours"] for r in full)) if some else None,
               "actual_hours": _r2(sum(r["actual_hours"] for r in full)) if some else None,
               "planned_cost": _r2(pt) if some else None,
               "actual_cost": _r2(at) if some else None,
+              "idle_hours": _r2(sum(r["idle_hours"] for r in full)) if some else None,
+              "idle_cost": _r2(sum(r["idle_cost"] or 0.0 for r in full)) if some else None,
               "diff_cost": _r2(at - pt) if some else None,
               "diff_pct": _r2((at - pt) / pt * 100) if some and pt else None}
     return {"rows": rows, "totals": totals, "not_shown": not_shown, "older_count": older}

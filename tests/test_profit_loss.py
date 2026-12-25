@@ -138,34 +138,99 @@ def am(actuals):
     return actual_minutes(actuals, masters(), KINDS, WORKING)
 
 
-def test_minutes_are_shift_minutes_minus_downtime_with_setup_kept():
-    a = punch(mins=600, setup=90, no_power_min=30, machine_breakdown_min=20)
-    (r,) = am([a])[("SO1", "X")]
-    assert r["minutes"] == 550 and r["machine"] == "CNC4"
-    assert r["step"] == "CNC FIRST SIDE"
+# ---- actual minutes = the work reported, never the whole shift (owner, 2026-12-25)
+def one(actuals, so="SO1"):
+    (r,) = am(actuals)[(so, "X")]
+    return r
 
 
-def test_minutes_never_count_past_the_shift():
-    assert am([punch(mins=700)])[("SO1", "X")][0]["minutes"] == 630
+def test_a_nearly_empty_shift_is_not_charged_to_the_order():
+    # Live, 16-11-2026, VMC1: 9 pieces x 1.5 min in a 630 minute shift was charged 630.
+    a = punch(qty=9, mins=630)
+    a.cycle_time_min = 1.5
+    r = one([a])
+    assert r["minutes"] == pytest.approx(13.5) and r["idle_min"] == pytest.approx(616.5)
+    assert r["machine"] == "CNC4" and r["step"] == "CNC FIRST SIDE" and r["over"] is None
 
 
-def test_two_default_punches_on_one_machine_share_the_shift():
+def test_minutes_are_pieces_times_cycle_plus_the_setup_typed():
+    r = one([punch(qty=30, mins=630, setup=120)])
+    assert r["minutes"] == pytest.approx(420) and r["idle_min"] == pytest.approx(210)
+
+
+def test_typed_stoppages_are_neither_work_nor_unaccounted():
+    r = one([punch(qty=30, mins=630, setup=90, no_power_min=30, machine_breakdown_min=20)])
+    assert r["minutes"] == pytest.approx(390)
+    assert r["idle_min"] == pytest.approx(630 - 50 - 390)
+
+
+def test_work_past_the_shift_is_counted_in_full_and_flagged():
+    # Live, 15-11-2026, MI1: 885 pieces x 2 min punched in one 630 minute shift.
+    a = punch(qty=885, mins=630, day=date(2026, 11, 15))
+    a.cycle_time_min = 2.0
+    r = one([a])
+    assert r["minutes"] == pytest.approx(1770) and r["idle_min"] == 0
+    assert r["over"] == {"machine": "CNC4", "date": "2026-11-15", "shift": "1st shift",
+                         "work_min": pytest.approx(1770), "shift_min": pytest.approx(630)}
+
+
+def test_work_that_only_overlaps_the_stoppages_is_not_flagged():
+    # The same stoppage may be typed on every entry of a shift: not proof of a mistake.
+    r = one([punch(qty=60, mins=630, no_power_min=100)])
+    assert r["over"] is None and r["minutes"] == 600 and r["idle_min"] == 0
+
+
+def test_every_order_on_an_overfull_shift_is_flagged():
+    out = am([punch("SO1", qty=40, mins=630), punch("SO2", qty=40, mins=630)])
+    assert out[("SO1", "X")][0]["over"] == out[("SO2", "X")][0]["over"] != None  # noqa: E711
+
+
+def test_a_shift_filled_exactly_is_not_flagged():
+    assert one([punch(qty=63, mins=630)])["over"] is None
+
+
+def test_unaccounted_time_is_shared_by_work_between_the_jobs_of_a_shift():
     out = am([punch("SO149", qty=30, mins=630), punch("SO150", qty=10, mins=630)])
-    assert out[("SO149", "X")][0]["minutes"] == pytest.approx(472.5)
-    assert out[("SO150", "X")][0]["minutes"] == pytest.approx(157.5)
+    x, y = out[("SO149", "X")][0], out[("SO150", "X")][0]
+    assert (x["minutes"], y["minutes"]) == (300, 100)
+    assert x["idle_min"] == pytest.approx(172.5) and y["idle_min"] == pytest.approx(57.5)
 
 
-def test_punches_that_fit_inside_the_shift_are_used_as_typed():
-    out = am([punch("SO1", mins=300), punch("SO2", mins=200)])
-    assert [out[k][0]["minutes"] for k in (("SO1", "X"), ("SO2", "X"))] == [300, 200]
+def test_a_punch_with_no_pieces_and_no_setup_has_only_unaccounted_time():
+    r = one([punch(qty=0, mins=630)])
+    assert r["minutes"] == 0 and r["idle_min"] == pytest.approx(630)
 
 
-def test_downtime_larger_than_minutes_floors_at_zero():
-    assert am([punch(mins=100, no_power_min=500)]) == {}
+def test_stoppages_longer_than_the_shift_leave_no_unaccounted_time():
+    r = one([punch(qty=10, mins=100, no_power_min=500)])
+    assert r["minutes"] == 100 and r["idle_min"] == 0
 
 
-def test_blank_minutes_punch_is_dropped():
-    assert am([punch(mins=0)]) == {}
+def test_blank_minutes_still_count_the_pieces():
+    r = one([punch(qty=10, mins=0)])
+    assert r["minutes"] == 100 and r["idle_min"] == 0 and r["over"] is None
+
+
+def test_the_cycle_time_saved_on_the_entry_wins_over_a_later_master_edit():
+    a = punch(qty=10, mins=630)
+    a.cycle_time_min = 2.6                 # the master now says 10
+    assert one([a])["minutes"] == pytest.approx(26)
+
+
+def test_an_entry_without_a_saved_cycle_uses_the_master():
+    a = punch(qty=10, mins=630)
+    a.cycle_time_min = None
+    assert one([a])["minutes"] == pytest.approx(100)
+
+
+def test_no_cycle_time_anywhere_is_said_never_zero():
+    r = one([punch(qty=10, mins=630, process="NOT IN ROUTING")])
+    assert r["minutes"] is None and r["no_cycle"] is True and r["idle_min"] == 0
+
+
+def test_setup_only_entry_needs_no_cycle_time():
+    r = one([punch(qty=0, setup=60, mins=630, process="NOT IN ROUTING")])
+    assert r["minutes"] == 60 and not r["no_cycle"]
 
 
 def test_manual_machine_punch_is_not_counted():
@@ -186,11 +251,12 @@ def test_blank_machine_punch_is_flagged_with_minutes_none():
 def test_different_days_or_shifts_do_not_share():
     out = am([punch("SO1", mins=630), punch("SO2", mins=630, day=date(2026, 11, 4)),
               punch("SO3", mins=570, shift="2nd shift")])
-    assert [out[(s, "X")][0]["minutes"] for s in ("SO1", "SO2", "SO3")] == [630, 630, 570]
+    assert [out[(s, "X")][0]["idle_min"] for s in ("SO1", "SO2", "SO3")] == [530, 530, 470]
 
 
-def test_unknown_shift_is_not_capped():
-    assert am([punch(mins=900, shift="weird")])[("SO1", "X")][0]["minutes"] == 900
+def test_unknown_shift_uses_the_minutes_on_the_entry():
+    r = one([punch(mins=900, shift="weird")])
+    assert r["minutes"] == 100 and r["idle_min"] == 800
 
 
 # ---------------------------------------------------------------- build_report
@@ -208,8 +274,9 @@ def snap(key, steps):
     return {f"{key[0]}\x1f{key[1]}": {"steps": steps, "at": "2026-11-01T00:00:00"}}
 
 
-def act(machine, minutes, process="CNC FIRST SIDE"):
-    return {"step": process, "process": process, "machine": machine, "minutes": minutes}
+def act(machine, minutes, process="CNC FIRST SIDE", idle=0.0, over=None):
+    return {"step": process, "process": process, "machine": machine, "minutes": minutes,
+            "idle_min": idle, "no_cycle": minutes is None, "over": over}
 
 
 def test_owner_example_planned_and_actual_cost():
@@ -334,7 +401,7 @@ def test_os_punch_with_blank_machine_does_not_hide_the_order():
     rep = build_report([order("SO1")], snap(("SO1", "X"), [pstep("CNC4", 0, 600)]),
                        acts, {"CNC4": 60})
     assert rep["not_shown"] == [] and len(rep["rows"]) == 1
-    assert rep["rows"][0]["actual_hours"] == pytest.approx(10.5)
+    assert rep["rows"][0]["actual_hours"] == pytest.approx(100 / 60, abs=0.01)
 
 
 # ---- item 2: an unstarted order with no counted work gets an empty snapshot
@@ -411,21 +478,111 @@ def test_clubbed_share_follows_each_lines_step_qty():
     assert out[("SO1", "X")][0]["run_min"] == pytest.approx(100)
 
 
-# ---- item 9 T3: overbooked-shift weight = master cycle (not the punch's) + setup
-def test_overbooked_weight_uses_master_cycle_and_actual_setup():
-    a = punch("SO1", qty=10, mins=630, setup=0.0)
-    a.cycle_time_min = 100.0               # snapshot differs from the master's 10
-    b = punch("SO2", qty=10, mins=630, setup=100.0)
-    out = am([a, b])
-    # weights: SO1 10*10 = 100, SO2 10*10 + 100 = 200
-    assert out[("SO1", "X")][0]["minutes"] == pytest.approx(210)
-    assert out[("SO2", "X")][0]["minutes"] == pytest.approx(420)
+# ---- unaccounted time, missing cycle times and overfull shifts on the report
+OVER = {"machine": "CMM", "date": "2026-11-15", "shift": "1st shift",
+        "work_min": 1770.0, "shift_min": 630.0}
 
 
-def test_overbooked_weight_falls_back_to_the_punch_cycle_without_a_master():
-    a = punch("SO1", qty=10, mins=630, process="NOT IN ROUTING")
-    a.cycle_time_min = 20.0
+def test_unaccounted_time_is_reported_beside_the_cost_never_in_it():
+    sn = snap(("SO1", "X"), [pstep("CNC4", 0, 600)])
+    rep = build_report([order("SO1")], sn, {("SO1", "X"): [act("CNC4", 600, idle=300)]},
+                       {"CNC4": 100})
+    r = rep["rows"][0]
+    assert r["actual_cost"] == 1000 and r["diff_cost"] == 0 and r["actual_hours"] == 10
+    assert r["idle_hours"] == 5 and r["idle_cost"] == 500
+    assert r["steps"][0]["idle_hours"] == 5
+    assert rep["totals"]["idle_hours"] == 5 and rep["totals"]["idle_cost"] == 500
+
+
+def test_unaccounted_time_without_a_rate_has_no_cost():
+    sn = snap(("SO1", "X"), [pstep("CNC4", 0, 600)])
+    r = build_report([order("SO1")], sn, {("SO1", "X"): [act("CNC4", 600, idle=300)]}, {})["rows"][0]
+    assert r["idle_hours"] == 5 and r["idle_cost"] is None
+
+
+def test_an_entry_with_no_work_leaves_the_step_not_punched():
+    sn = snap(("SO1", "X"), [pstep("CNC4", 0, 600)])
+    r = build_report([order("SO1")], sn, {("SO1", "X"): [act("CNC4", 0, idle=630)]},
+                     {"CNC4": 100})["rows"][0]
+    assert r["not_punched"] == ["CNC FIRST SIDE"] and r["idle_hours"] == 10.5
+
+
+def test_a_step_without_a_cycle_time_makes_the_order_incomplete():
+    sn = snap(("SO1", "X"), [pstep("CNC4", 0, 600), pstep("CMM", 0, 60)])
+    rep = build_report([order("SO1")], sn,
+                       {("SO1", "X"): [act("CNC4", 600), act("CMM", None, "INSPECTION")]},
+                       {"CNC4": 100, "CMM": 60})
+    r = rep["rows"][0]
+    assert r["no_cycle"] == ["INSPECTION"] and r["not_punched"] == []
+    assert r["steps"][1]["status"] == "no cycle time"
+    assert r["steps"][1]["actual_cost"] is None and r["steps"][1]["actual_hours"] is None
+    assert r["diff_cost"] is None and r["actual_cost_partial"] is True
+    assert rep["totals"]["counted"] == 0 and rep["totals"]["incomplete"] == 1
+
+
+def test_overfull_shifts_are_listed_once_per_order():
+    sn = snap(("SO1", "X"), [pstep("CMM", 0, 60)])
+    r = build_report([order("SO1")], sn,
+                     {("SO1", "X"): [act("CMM", 60, "INSPECTION", over=OVER),
+                                     act("CMM", 30, "INSPECTION", over=dict(OVER))]},
+                     {"CMM": 60})["rows"][0]
+    assert r["overfull"] == [{"machine": "CMM", "date": "15-11-2026", "shift": "1st shift",
+                              "work_min": 1770, "shift_min": 630}]
+
+
+# ---- the working behind every figure (owner, 2026-12-25: "there should be transparency")
+def real(actuals, steps, rates=None, qty=10):
+    return build_report([order("SO1", qty=qty)], snap(("SO1", "X"), steps), am(actuals),
+                        rates or {"CNC4": 60, "CMM": 60})["rows"][0]
+
+
+def test_an_entry_carries_everything_its_minutes_came_from():
+    a = punch("SO1", qty=30, mins=630, setup=60, no_power_min=30, operator="Asha")
     b = punch("SO2", qty=10, mins=630)
-    out = am([a, b])
-    # weights: SO1 10*20 = 200 (punch cycle), SO2 10*10 = 100
-    assert out[("SO1", "X")][0]["minutes"] == pytest.approx(420)
+    r = am([a, b])[("SO1", "X")][0]
+    assert r["calc"] == {
+        "date": "2026-11-03", "shift": "1st shift", "operator": "Asha",
+        "pieces": 30, "cycle": 10.0, "run_min": 300.0, "setup_min": 60,
+        "shift_min": 630, "stoppage_min": 30, "shift_work_min": 460.0,
+        "left_min": 140.0, "shift_entries": 2}
+    assert r["idle_min"] == pytest.approx(140 * 360 / 460)
+
+
+def test_the_plan_working_shows_pieces_cycle_setup_rate_and_cost():
+    r = real([punch(qty=10)], [pstep("CNC4", 90, 100)])
+    assert r["steps"][0]["plan_calc"] == [
+        {"machine": "CNC4", "pieces": 10, "cycle": 10.0, "run_min": 100, "setup_min": 90,
+         "minutes": 190, "hours": 3.17, "rate": 60, "cost": 190}]
+
+
+def test_entry_workings_add_up_to_the_step_and_the_order():
+    ps = [punch(qty=4, setup=30, day=date(2026, 11, 4)), punch(qty=6, day=date(2026, 11, 3)),
+          punch(qty=10, machine="CMM", process="INSP", day=date(2026, 11, 5))]
+    r = real(ps, [pstep("CNC4", 90, 100), pstep("CMM", 0, 50, process="INSP")])
+    cnc, insp = r["steps"]
+    assert [x["date"] for x in cnc["entries"]] == ["03-11-2026", "04-11-2026"]
+    for s in (cnc, insp):
+        for x in s["entries"]:
+            assert x["minutes"] == pytest.approx(x["pieces"] * x["cycle"] + x["setup_min"])
+            assert x["cost"] == pytest.approx(x["minutes"] / 60 * x["rate"])
+        assert sum(x["cost"] for x in s["entries"]) == pytest.approx(s["actual_cost"])
+        assert sum(x["minutes"] for x in s["entries"]) / 60 == pytest.approx(s["actual_hours"], abs=.01)
+        assert sum(x["idle_min"] for x in s["entries"]) / 60 == pytest.approx(s["idle_hours"], abs=.01)
+    assert cnc["actual_cost"] + insp["actual_cost"] == pytest.approx(r["actual_cost"])
+
+
+def test_the_working_never_shows_zero_for_a_missing_rate_or_cycle():
+    r = real([punch(qty=10), punch(qty=5, process="NOT IN ROUTING", day=date(2026, 11, 4))],
+             [pstep("CNC4", 0, 100)], rates={"CMM": 1})
+    first, second = r["steps"]
+    assert first["plan_calc"][0]["cost"] is None and first["plan_calc"][0]["rate"] is None
+    assert first["entries"][0]["cost"] is None
+    x = second["entries"][0]
+    assert x["cycle"] is None and x["minutes"] is None and x["cost"] is None and x["run_min"] is None
+    assert second["plan_calc"] == []
+
+
+def test_leftover_is_unknown_when_the_shift_length_or_a_job_length_is_unknown():
+    assert one([punch(mins=0)])["calc"]["left_min"] is None
+    out = am([punch("SO1"), punch("SO2", process="NOT IN ROUTING")])
+    assert out[("SO1", "X")][0]["calc"]["left_min"] is None

@@ -197,14 +197,15 @@ def test_end_to_end_row(admin):
     from engine.models import Actual as _A
     # Punch each routing step in order so the precedence guard accepts it.
     routing = m._current_masters().routings[ITEM_A].processes
-    actual_total = 0.0
+    actual_total, work = 0.0, {}
     last = len(routing) - 1
     for i, p in enumerate(routing):
         name = p.name
         mach = mach_of.get(name)
         if mach:
             mins = 60.0
-            actual_total += mins
+            work[name] = 50 * p.cycle_time      # the pieces, never the 60 typed
+            actual_total += work[name]
         else:
             mach, mins = "", 0.0
         _punch(c, SO1, ITEM_A, name, mach, 50, mins, complete=(i == last))
@@ -225,7 +226,7 @@ def test_end_to_end_row(admin):
     rate = {"CNC1": 450.0, "VMC1": 500.0, "MI1": 300.0}
     by_step = {s["process"]: s for s in snap["steps"]}
     exp_planned = sum((s["setup_min"] + s["run_min"]) / 60 * rate[s["machine"]] for s in snap["steps"])
-    exp_actual = sum(rate[mach_of[n]] * 1.0 for n in mach_of)
+    exp_actual = sum(rate[mach_of[n]] * work[n] / 60 for n in mach_of)
     assert row["planned_cost"] == pytest.approx(exp_planned, abs=0.05)
     assert row["actual_cost"] == pytest.approx(exp_actual, abs=0.05)
     assert row["diff_cost"] == pytest.approx(exp_actual - exp_planned, abs=0.05)
@@ -319,7 +320,10 @@ def test_real_form_punches_show_the_order(admin):
     rep = c.get("/profit-loss").json()
     assert rep["not_shown"] == [], rep["not_shown"]
     (row,) = rep["rows"]
-    assert row["actual_hours"] == pytest.approx(10.5 * len(mach_of), abs=0.01)
+    work = {p.name: 50 * p.cycle_time for p in routing if p.name in mach_of}
+    assert row["actual_hours"] == pytest.approx(sum(work.values()) / 60, abs=0.01)
+    assert row["idle_hours"] == pytest.approx(
+        sum(max(0.0, 630 - w) for w in work.values()) / 60, abs=0.01)
     # MI1 has no rate yet: a partial number, flagged, no difference.
     assert row["planned_cost_partial"] and row["actual_cost_partial"]
     assert row["planned_cost"] > 0 and row["diff_cost"] is None
