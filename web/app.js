@@ -3427,9 +3427,9 @@ function plCostWorking(x) {
   if (x.rate == null) return "rate not set";
   return plNum(x.minutes) + " min \u00F7 60 \u00D7 \u20B9" + plNum(x.rate) + " = <b>" + plPaise(x.cost) + "</b>";
 }
-function plWorking(s) {
+function plWorking(s, key) {
   const e = escapeHtml, wrap = ' style="white-space:normal"';
-  let h = '<details><summary style="cursor:pointer">Show how ' + e(s.process) + " was worked out</summary>";
+  let h = '<details data-k="' + e(key + "\x1f" + s.process) + '"><summary style="cursor:pointer">Show how ' + e(s.process) + " was worked out</summary>";
   h += "<p" + wrap + "><b>Planned</b> (fixed when the first entry was made)</p>";
   if (!s.plan_calc.length) h += "<p>This step was not in the plan.</p>";
   for (const p of s.plan_calc) {
@@ -3467,7 +3467,14 @@ async function renderProfitLoss() {
     if (!res.ok) { mount.innerHTML = '<p class="empty">Could not load Profit and Loss.</p>'; return; }
     d = await res.json();
   } catch (e) { mount.innerHTML = '<p class="empty">Could not load Profit and Loss.</p>'; return; }
+  drawProfitLoss(mount, d);
+}
+
+// Draw only. Opening an order redraws from the report already loaded (the report takes
+// seconds to build on the server); entering the tab loads it afresh.
+function drawProfitLoss(mount, d) {
   const e = escapeHtml;
+  const openSteps = new Set([...mount.querySelectorAll("details[open]")].map((x) => x.dataset.k));
   let h = "";
   if (!d.rows.length) {
     h += '<p class="empty">No finished orders to show yet.</p>';
@@ -3500,7 +3507,7 @@ async function renderProfitLoss() {
             '</td><td class="num">' + (np || plHrs(s.actual_hours)) +
             '</td><td class="num">' + (np || plMoney(s.actual_cost)) +
             '</td><td class="num">' + plIdle(s.idle_hours, null) + "</td></tr>";
-          h += '<tr><td colspan="8">' + plWorking(s) + "</td></tr>";
+          h += '<tr><td colspan="8">' + plWorking(s, key) + "</td></tr>";
         }
         h += "</tbody></table>";
         if (r.diff_cost != null) h += '<p style="white-space:normal">Difference = actual cost ' + plPaise(r.actual_cost) + " less planned cost " + plPaise(r.planned_cost) +
@@ -3529,8 +3536,9 @@ async function renderProfitLoss() {
   mount.querySelectorAll("tr.pl-row").forEach(tr => tr.addEventListener("click", () => {
     const k = tr.dataset.k;
     if (plOpen.has(k)) plOpen.delete(k); else plOpen.add(k);
-    renderProfitLoss();
+    drawProfitLoss(mount, d);
   }));
+  mount.querySelectorAll("details").forEach((x) => { x.open = openSteps.has(x.dataset.k); });
 }
 // ===== end Profit and Loss =====
 
